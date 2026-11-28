@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 32 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 33 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 32 then
+if prior and prior.Starting and prior.Revision == 33 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 32, ScriptVersion = "v116", State = private}
+local runtime = {Starting = true, Revision = 33, ScriptVersion = "v116", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -13571,19 +13571,29 @@ end
             local Time=require(storage.Shared.Framework.Utilities.Math.Time)
             local LocalPlayer=Players.LocalPlayer
             local RunService=game:GetService("RunService")
-            local tab=Window:Tab({Title="Christmas"})
+            local tab=Window:Tab({Title="Christmas",Icon="rbxassetid://135230153857529"})
+            -- Near the top of the tab list, right after Info.
+            pcall(function()
+                local entry=tab.NavigationButton.Parent
+                for _,other in ipairs(Window.Tabs) do
+                    local otherEntry=other.NavigationButton and other.NavigationButton.Parent
+                    if otherEntry and otherEntry~=entry and otherEntry.LayoutOrder>=2 then otherEntry.LayoutOrder+=1 end
+                end
+                entry.LayoutOrder=2
+            end)
             local settings=getgenv().HubSettings
             settings.christmas=type(settings.christmas)=="table" and settings.christmas or {}
             local config=settings.christmas
             local function now() local good,t=pcall(Time.now);return good and tonumber(t) or os.time() end
             tab:Section({Title="Christmas Event"})
-            local function toggle(title,desc,key)
-                tab:Toggle({Title=title,Desc=desc,Value=config[key]==true,Callback=function(value)config[key]=value==true;saveHubSettings()end})
+            local function toggle(title,desc,key,icon)
+                tab:Toggle({Title=title,Desc=desc,Icon=icon,Value=config[key]==true,Callback=function(value)config[key]=value==true;saveHubSettings()end})
             end
-            toggle("Auto House Gifts","Visits every cabin and gives gifts the moment each one is ready.","gifts")
-            toggle("Auto Collect Present Rain","Grabs every falling giftbox during present rain.","rain")
-            toggle("Auto Christmas Chest","Opens the Peppermint Chest whenever its cooldown is up.","chest")
-            toggle("Auto Christmas Upgrades","Buys Luck, Secret Luck and Infinity Luck upgrades with Gifts.","upgrades")
+            -- Icons are the game's own: Christmas milestone, Gifts currency, Christmas Luck upgrade.
+            toggle("Auto House Gifts","Visits every cabin and gives gifts the moment each one is ready.","gifts","rbxassetid://135230153857529")
+            toggle("Auto Collect Present Rain","Grabs every falling giftbox during present rain.","rain","rbxassetid://127782367173766")
+            toggle("Auto Christmas Chest","Opens the Peppermint Chest whenever its cooldown is up.","chest","rbxassetid://135230153857529")
+            toggle("Auto Christmas Upgrades","Buys Luck, Secret Luck and Infinity Luck upgrades with Gifts.","upgrades","rbxassetid://91505452244019")
             local status=tab:Paragraph({Title="Christmas Status",Desc="Turn on a feature above."})
             local function say(text) pcall(function() status:SetDesc(text) end) end
 
@@ -13802,7 +13812,7 @@ end
                 config.items=selected(config.items)
                 tab:Dropdown({Title=options.Label.." Items",Desc="Pick what to buy. Leave empty to buy everything it sells.",
                     Values=values,Value=config.items,Multi=true,Callback=function(value)config.items=selected(value);saveHubSettings()end})
-                tab:Toggle({Title="Auto Buy "..options.Label,Desc="Buys all affordable stock and retries any purchase the game drops.",
+                tab:Toggle({Title="Auto Buy "..options.Label,Icon=options.Icon,Desc="Buys all affordable stock and retries any purchase the game drops.",
                     Value=config.autoBuy==true,Callback=function(value)config.autoBuy=value==true;saveHubSettings()end})
                 local status=tab:Paragraph({Title=options.Label.." Status",Desc=definition and "Select items and enable auto buy." or "This shop isn't in the game right now."})
                 local lastTry={}
@@ -13866,8 +13876,8 @@ end
             end
             local darkKey,darkDefinition=findShop({{"darkmarket"},{"dark market"}})
             install({Key=darkKey,Definition=darkDefinition,Tab="Potions",Section="Dark Market (Super Elixirs)",Label="Dark Market",SettingsKey="darkMarketShop"})
-            install({Key="xmas26-shop",Definition=Shops["xmas26-shop"],Tab="Christmas",Section="Candycane Shop",Label="Candycane Shop",SettingsKey="xmasCandyShop"})
-            install({Key="xmasgift-shop",Definition=Shops["xmasgift-shop"],Tab="Christmas",Section="Christmas Giftshop",Label="Christmas Giftshop",SettingsKey="xmasGiftShop"})
+            install({Key="xmas26-shop",Definition=Shops["xmas26-shop"],Tab="Christmas",Section="Candycane Shop",Label="Candycane Shop",SettingsKey="xmasCandyShop",Icon="rbxassetid://139741913658969"})
+            install({Key="xmasgift-shop",Definition=Shops["xmasgift-shop"],Tab="Christmas",Section="Christmas Giftshop",Label="Christmas Giftshop",SettingsKey="xmasGiftShop",Icon="rbxassetid://127782367173766"})
         end)
         if not ok then WindUI:ModuleFailed("Shops: "..tostring(err)) end
     end
