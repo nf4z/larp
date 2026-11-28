@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.11.28.1"
+activeStates.BGSI_Lite_ScriptVersion = "2026.11.28.2"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,13 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.11.28.2",
+		releasedAt = "November 28, 2026",
+		notes = {
+			{ title = "Christmas replaces Halloween", description = "The Christmas features now live in the old Halloween tab and say why they're waiting.", icon = "gift" },
+		},
+	},
 	{
 		version = "2026.11.28.1",
 		releasedAt = "November 28, 2026",
@@ -3522,7 +3529,7 @@ do
 			configured = "https://" .. configured
 		end
 		-- A self-hosted dashboard has no backup address.
-		if configured:lower() ~= PRIMARY and configured:lower() ~= "https://larplite.xyz" then
+		if configured:lower() ~= PRIMARY and configured:lower() ~= "https://larplite.xyz" and not configured:find("vercel.app", 1, true) then
 			return { configured }
 		end
 		local preferred = activeStates.BGSI_Lite_DashboardHostPreferred
@@ -9355,8 +9362,8 @@ local eggTab = scriptStateOG:AddTab({
 	Icon = "egg",
 })
 local halloweenTab = scriptStateOG:AddTab({
-	Title = "Halloween",
-	Icon = "ghost",
+	Title = "Christmas",
+	Icon = "gift",
 })
 local compTab = scriptStateOG:AddTab({
 	Title = "Comp",
@@ -13408,117 +13415,232 @@ do
 	end
 end
 
+-- Christmas 2026 (from the Nov 28 game file): house gifts (Workspace.Christmas26.GiveGifts,
+-- "GiveGifts" confirmed by "GiveGiftsResult"), the Candycane Shop (xmas26-shop) and Christmas
+-- Giftshop (xmasgift-shop), the Peppermint Chest, present rain (Markers.PresentRain,
+-- "CollectPresentRain") and the Gifts-bought upgrades ("BuyChristmas26Upgrade").
 do
-	halloweenTab:AddSection("Halloween Rebirths")
-	local rebirthCount = halloweenTab:AddInput("HalloweenRebirthsDisplay", {
-		Title = "Rebirths",
-		Default = "Loading...",
-		Callback = function() end,
-	})
-	rebirthCount:Lock("Read-only")
-	halloweenTab:AddToggle("AutoHalloweenRebirth", {
-		Title = "Auto Halloween Rebirth",
-		Description = "Rebirths when Candycorn covers the next cost.",
-		Default = Config.autoHalloweenRebirth,
-		Callback = function(enabled)
-			Config.autoHalloweenRebirth = enabled == true
-			saveConfig()
-		end,
-	})
-	halloweenTab:AddSection("Trick or Treat")
-	halloweenTab:AddToggle("AutoTrickOrTreat", {
-		Title = "Auto Trick or Treat",
-		Description = "Visits one ready house at a time, then lets your other automation resume between visits.",
-		Default = Config.autoTrickOrTreat,
-		Callback = function(enabled)
-			Config.autoTrickOrTreat = enabled == true
-			saveConfig()
-		end,
-	})
-	halloweenTab:AddSection("Halloween Chest")
-	halloweenTab:AddToggle("AutoHalloweenChest", {
-		Title = "Auto Claim Halloween Chest",
-		Description = "Claims the chest when its cooldown expires.",
-		Default = Config.autoHalloweenChest,
-		Callback = function(enabled)
-			Config.autoHalloweenChest = enabled == true
-			saveConfig()
-		end,
-	})
-	task.spawn(function()
-		while isCurrentRun() do
-			pcall(function()
-				local data = profileStore:IsReady() and profileStore:Get() or nil
-				if type(data) == "table" then
-					rebirthCount:SetValue("You have " .. tostring(math.floor(tonumber(data.Halloween26Rebirths) or 0)) .. " rebirths")
-				end
-			end)
-			task.wait(3)
+	local christmasTab = halloweenTab
+	local function shopApi() return activeStates.BGSI_Lite_ShopApi or {} end
+	for key, value in pairs({ autoXmasGifts = false, autoXmasPresentRain = false, autoXmasChest = false,
+		autoXmasUpgrades = false, autoXmasCandyShop = false, autoXmasGiftShop = false }) do
+		if type(Config[key]) ~= "boolean" then Config[key] = value end
+	end
+	local function addToggle(id, key, title, description)
+		christmasTab:AddToggle(id, { Title = title, Description = description, Default = Config[key] == true,
+			Callback = function(enabled) Config[key] = enabled == true; saveConfig() end })
+	end
+	christmasTab:AddSection("Christmas Event")
+	addToggle("AutoXmasGifts", "autoXmasGifts", "Auto House Gifts", "Visits every cabin and gives gifts the moment each one is ready.")
+	addToggle("AutoXmasPresentRain", "autoXmasPresentRain", "Auto Collect Present Rain", "Grabs every falling giftbox during present rain.")
+	addToggle("AutoXmasChest", "autoXmasChest", "Auto Christmas Chest", "Opens the Peppermint Chest whenever its cooldown is up.")
+	addToggle("AutoXmasUpgrades", "autoXmasUpgrades", "Auto Christmas Upgrades", "Buys Luck, Secret Luck and Infinity Luck upgrades with Gifts.")
+	christmasTab:AddSection("Christmas Shops")
+	addToggle("AutoXmasCandyShop", "autoXmasCandyShop", "Auto Buy Candycane Shop", "Buys everything affordable in the Candycane Shop.")
+	addToggle("AutoXmasGiftShop", "autoXmasGiftShop", "Auto Buy Christmas Giftshop", "Buys everything affordable in the Christmas Giftshop.")
+	local christmasStatus = christmasTab:AddParagraph({ Title = "Christmas Status", Content = "Turn on a feature above." })
+	-- Halloween ended: its automation stays off.
+	Config.autoTrickOrTreat = false
+	Config.autoHalloweenChest = false
+	local function setStatus(text) pcall(function() christmasStatus:SetDesc(text) end) end
+
+	local giftReadyAt, giftSkipUntil = {}, {}
+	local giftConnection = remoteEvent.OnClientEvent:Connect(function(action, name, ready)
+		if action == "GiveGiftsResult" and name ~= nil then
+			giftReadyAt[tostring(name)] = tonumber(ready) or (getCurrentTimestamp() + 60)
 		end
 	end)
-	task.spawn(function()
-		local nextHouseIndex = 1
-		local retryHouseAt = {}
-		while isCurrentRun() do
-			if Config.autoTrickOrTreat and Config.safeMode ~= true
-				and not isPriorityAutomationActive() then
-				local event = Workspace:FindFirstChild("HalloweenEvent")
-				local houses = event and event:FindFirstChild("Houses")
-				local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-				if houses and root then
-					local availableHouses = houses:GetChildren()
-					local selectedHouse, selectedActive, selectedTarget
-					for offset = 0, #availableHouses - 1 do
-						local index = ((nextHouseIndex + offset - 1) % #availableHouses) + 1
-						local house = availableHouses[index]
-						local activation = house:FindFirstChild("Activation")
-						local active = activation and activation:FindFirstChild("Active")
-						if active and active:IsA("BoolValue") and active.Value
-							and tick() >= (retryHouseAt[house] or 0) then
-							local target = activeStates.BGSI_Lite_GetInstanceTargetCFrame(activation, "Root")
-							if target then
-								selectedHouse, selectedActive, selectedTarget = house, active, target
-								nextHouseIndex = index % #availableHouses + 1
-								break
-							end
-						end
-					end
-					if selectedHouse then
-						local previousPosition = root.CFrame
-						local attempted = false
-						activeStates.BGSI_Lite_TrickOrTreatActive = true
-						activeStates.BGSI_Lite_TrickOrTreatStartedAt = tick()
-						local routeOk, routeError = pcall(function()
-							local freezeDeadline = tick() + 15
-							while LocalPlayer:GetAttribute("TrickOrTreatFreeze") and tick() < freezeDeadline
-								and Config.autoTrickOrTreat and Config.safeMode ~= true do
-								task.wait(0.25)
-							end
-							if not isCurrentRun() or not Config.autoTrickOrTreat or Config.safeMode
-								or LocalPlayer:GetAttribute("TrickOrTreatFreeze") then return end
-							if teleportToCFrame(selectedTarget * CFrame.new(0, 2, 0)) then
-								attempted = true
-								task.wait(0.35)
-								if not Config.autoTrickOrTreat or Config.safeMode then return end
-								pcall(activeStates.BGSI_Lite_FireGameRemote, "TrickOrTreat", selectedHouse)
-								local claimDeadline = tick() + 3
-								repeat task.wait(0.2) until not selectedActive.Value or tick() >= claimDeadline
-							end
-						end)
-						pcall(function()
-							if root.Parent then root.CFrame = previousPosition end
-						end)
-						activeStates.BGSI_Lite_TrickOrTreatActive = false
-						retryHouseAt[selectedHouse] = tick()
-							+ (attempted and (selectedActive.Value and 30 or 2) or 15)
-						activeStates.BGSI_Lite_LastQuestAutomationAt = tick()
-						if not routeOk then warn("[1rzHub Lite] Trick or Treat route failed:", tostring(routeError)) end
+	local function holdAt(position)
+		local character = LocalPlayer.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		if not root then return false end
+		character:PivotTo(CFrame.new(position))
+		root.AssemblyLinearVelocity = Vector3.zero
+		return true
+	end
+	-- Stands still for a task (egg teleports and hatching wait), then goes back.
+	local function whileAway(task)
+		local character = LocalPlayer.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		local api = shopApi()
+		if not root or (api.claimShopVisit and not api.claimShopVisit()) then return end
+		local home = root.CFrame
+		activeStates.BGSI_Lite_HoldPosition = true
+		if activeStates.BGSI_Lite_PauseHatching then activeStates.BGSI_Lite_PauseHatching(60) end
+		local ok, err = pcall(task)
+		activeStates.BGSI_Lite_HoldPosition = nil
+		activeStates.BGSI_Lite_HatchPauseUntil = 0
+		pcall(function() character:PivotTo(home) end)
+		if api.closeShopWindow then api.closeShopWindow() end
+		if not ok then warn("[larp] Christmas: " .. tostring(err)) end
+	end
+	local function giftPads()
+		local event = Workspace:FindFirstChild("Christmas26")
+		local folder = event and event:FindFirstChild("GiveGifts")
+		local pads = {}
+		for _, pad in ipairs(folder and folder:GetChildren() or {}) do
+			local activation = pad:FindFirstChild("Activation")
+			local root = activation and activation:FindFirstChild("Root")
+			if root then table.insert(pads, { name = pad.Name, root = root }) end
+		end
+		table.sort(pads, function(a, b) return (tonumber(a.name) or 0) < (tonumber(b.name) or 0) end)
+		return pads
+	end
+	local function padReady(pad)
+		if (giftReadyAt[pad.name] or 0) > getCurrentTimestamp() then return false end
+		if (giftSkipUntil[pad.name] or 0) > os.clock() then return false end
+		local billboard = pad.root:FindFirstChild("BillboardGui")
+		local title = billboard and billboard:FindFirstChild("Title")
+		return not (title and title:IsA("GuiObject") and not title.Visible)
+	end
+	-- Stand on the pad and keep asking until the server confirms (or two seconds pass).
+	local function giveAt(pad, since)
+		local target = pad.root.Position + Vector3.new(0, 3, 0)
+		local deadline, lastFire = tick() + 2, 0
+		while isCurrentRun() and tick() < deadline do
+			if (giftReadyAt[pad.name] or 0) > since then return true end
+			if not holdAt(target) then return false end
+			if tick() - lastFire >= 0.05 then
+				lastFire = tick()
+				pcall(remoteEvent.FireServer, remoteEvent, "GiveGifts", pad.name)
+			end
+			RunService.Heartbeat:Wait()
+		end
+		return (giftReadyAt[pad.name] or 0) > since
+	end
+	local function runHouseGifts()
+		local due = {}
+		for _, pad in ipairs(giftPads()) do
+			if padReady(pad) then table.insert(due, pad) end
+		end
+		if #due == 0 then return nil end
+		local given, since = 0, getCurrentTimestamp()
+		whileAway(function()
+			local todo = due
+			for _ = 0, 3 do
+				local missed = {}
+				for _, pad in ipairs(todo) do
+					if (giftReadyAt[pad.name] or 0) <= since and not giveAt(pad, since) then table.insert(missed, pad) end
+				end
+				task.wait(0.3)
+				todo = {}
+				for _, pad in ipairs(missed) do
+					if (giftReadyAt[pad.name] or 0) <= since then table.insert(todo, pad) end
+				end
+				if #todo == 0 then break end
+			end
+		end)
+		for _, pad in ipairs(due) do
+			if (giftReadyAt[pad.name] or 0) > since then given += 1 else giftSkipUntil[pad.name] = os.clock() + 60 end
+		end
+		return "Gave gifts at " .. given .. " of " .. #due .. " cabins."
+	end
+	local function runPresentRain()
+		local markers = Workspace:FindFirstChild("Markers")
+		markers = markers and markers:FindFirstChild("PresentRain")
+		local list = markers and markers:GetChildren() or {}
+		if #list == 0 then return nil end
+		whileAway(function()
+			for _, marker in ipairs(list) do
+				if marker.Parent then
+					local target = marker:GetAttribute("Target")
+					if typeof(target) == "CFrame" then holdAt(target.Position + Vector3.new(0, 3, 0)) end
+					for _ = 1, 3 do
+						pcall(remoteEvent.FireServer, remoteEvent, "CollectPresentRain", marker.Name)
+						task.wait(0.05)
+						if not marker.Parent then break end
 					end
 				end
 			end
-			task.wait(2)
+		end)
+		return "Collected present rain (" .. #list .. " giftboxes)."
+	end
+	local function runChest(playerData)
+		local chestName = "Peppermint Chest"
+		local cooldowns = type(playerData.Cooldowns) == "table" and playerData.Cooldowns or {}
+		if (tonumber(cooldowns[chestName]) or 0) > getCurrentTimestamp() then return nil end
+		local rendered = Workspace:FindFirstChild("Rendered")
+		local chests = rendered and rendered:FindFirstChild("Chests")
+		local chest = chests and chests:FindFirstChild(chestName)
+		local opened = false
+		whileAway(function()
+			if chest then
+				local okPivot, pivot = pcall(function() return chest:GetPivot() end)
+				if okPivot then holdAt(pivot.Position + Vector3.new(0, 4, 0)); task.wait(1) end
+			end
+			for _ = 1, 10 do
+				pcall(remoteEvent.FireServer, remoteEvent, "ClaimChest", chestName, true)
+				task.wait(0.3)
+				local data = profileStore:IsReady() and profileStore:Get() or nil
+				local now = type(data) == "table" and type(data.Cooldowns) == "table" and tonumber(data.Cooldowns[chestName]) or 0
+				if now > getCurrentTimestamp() then opened = true; break end
+			end
+		end)
+		return opened and "Opened the Peppermint Chest." or nil
+	end
+	local upgradeData
+	pcall(function() upgradeData = require(ReplicatedStorage.Shared.Data.Christmas26Upgrades) end)
+	local lastUpgradeTry = {}
+	local function runUpgrades(playerData)
+		if type(upgradeData) ~= "table" or type(playerData.Christmas26Upgrades) ~= "table" then return nil end
+		local gifts = tonumber(playerData.Gifts) or 0
+		for _, key in ipairs({ "Luck", "SecretLuck", "InfinityLuck" }) do
+			local info = upgradeData[key]
+			local level = tonumber(playerData.Christmas26Upgrades[key]) or 0
+			local nextUpgrade = type(info) == "table" and type(info.Upgrades) == "table" and info.Upgrades[level + 1] or nil
+			if nextUpgrade and gifts >= (tonumber(nextUpgrade.Cost) or math.huge)
+				and os.clock() - (lastUpgradeTry[key] or 0) >= 5 then
+				lastUpgradeTry[key] = os.clock()
+				pcall(remoteEvent.FireServer, remoteEvent, "BuyChristmas26Upgrade", key)
+				return "Bought " .. tostring(info.Name or key) .. " level " .. (level + 1) .. "."
+			end
 		end
-		activeStates.BGSI_Lite_TrickOrTreatActive = false
+		return nil
+	end
+	local lastXmasBuy = {}
+	local function runShop(shopName, label)
+		local playerData = profileStore:IsReady() and profileStore:Get() or nil
+		local api = shopApi()
+		if type(playerData) ~= "table" or not api.getLiveShopSlots then return nil end
+		local bought = 0
+		for _, slot in ipairs(api.getLiveShopSlots(shopName, playerData)) do
+			local key = shopName .. "|" .. tostring(slot.Slot)
+			if api.shopSlotAffordable(playerData, slot) and os.clock() >= (lastXmasBuy[key] or 0) then
+				if api.buyShopSlot(shopName, slot.Slot, true) then bought += 1 else lastXmasBuy[key] = os.clock() + 30 end
+			end
+		end
+		api.closeShopWindow()
+		return bought > 0 and ("Bought " .. bought .. " item(s) in the " .. label .. ".") or nil
+	end
+	task.spawn(function()
+		while isCurrentRun() do
+			task.wait(2)
+			if Config.safeMode == true then
+				setStatus("Safe Mode is on, so Christmas automation is paused.")
+				continue
+			end
+			local ok, err = pcall(function()
+				local playerData = profileStore:IsReady() and profileStore:Get() or nil
+				if type(playerData) ~= "table" then return end
+				local done
+				if Config.autoXmasPresentRain == true then done = runPresentRain() or done end
+				if Config.autoXmasGifts == true then done = runHouseGifts() or done end
+				if Config.autoXmasChest == true then done = runChest(playerData) or done end
+				if Config.autoXmasUpgrades == true then done = runUpgrades(playerData) or done end
+				if Config.autoXmasCandyShop == true then done = runShop("xmas26-shop", "Candycane Shop") or done end
+				if Config.autoXmasGiftShop == true then done = runShop("xmasgift-shop", "Christmas Giftshop") or done end
+				if done then
+					setStatus(done)
+				elseif Config.autoXmasGifts or Config.autoXmasPresentRain or Config.autoXmasChest
+					or Config.autoXmasUpgrades or Config.autoXmasCandyShop or Config.autoXmasGiftShop then
+					local event = Workspace:FindFirstChild("Christmas26")
+					setStatus(event and "Waiting: no cabin, chest, rain, upgrade or shop item is ready right now."
+						or "The Christmas event isn't loaded in this server.")
+				end
+			end)
+			if not ok then warn("[larp] Christmas pass failed: " .. tostring(err)) end
+		end
+		giftConnection:Disconnect()
 	end)
 end
 do
@@ -17892,218 +18014,11 @@ do
 			end)
 		end
 	end)
-	-- Christmas 2026 (from the Nov 28 game file): house gifts (Workspace.Christmas26.GiveGifts,
-	-- "GiveGifts" confirmed by "GiveGiftsResult"), the Candycane Shop (xmas26-shop) and Christmas
-	-- Giftshop (xmasgift-shop), the Peppermint Chest, present rain (Markers.PresentRain,
-	-- "CollectPresentRain") and the Gifts-bought upgrades ("BuyChristmas26Upgrade").
-	do
-		local christmasTab = scriptStateOG:AddTab({ Title = "Christmas", Icon = "gift" })
-		for key, value in pairs({ autoXmasGifts = false, autoXmasPresentRain = false, autoXmasChest = false,
-			autoXmasUpgrades = false, autoXmasCandyShop = false, autoXmasGiftShop = false }) do
-			if type(Config[key]) ~= "boolean" then Config[key] = value end
-		end
-		local function addToggle(id, key, title, description)
-			christmasTab:AddToggle(id, { Title = title, Description = description, Default = Config[key] == true,
-				Callback = function(enabled) Config[key] = enabled == true; saveConfig() end })
-		end
-		christmasTab:AddSection("Christmas Event")
-		addToggle("AutoXmasGifts", "autoXmasGifts", "Auto House Gifts", "Visits every cabin and gives gifts the moment each one is ready.")
-		addToggle("AutoXmasPresentRain", "autoXmasPresentRain", "Auto Collect Present Rain", "Grabs every falling giftbox during present rain.")
-		addToggle("AutoXmasChest", "autoXmasChest", "Auto Christmas Chest", "Opens the Peppermint Chest whenever its cooldown is up.")
-		addToggle("AutoXmasUpgrades", "autoXmasUpgrades", "Auto Christmas Upgrades", "Buys Luck, Secret Luck and Infinity Luck upgrades with Gifts.")
-		christmasTab:AddSection("Christmas Shops")
-		addToggle("AutoXmasCandyShop", "autoXmasCandyShop", "Auto Buy Candycane Shop", "Buys everything affordable in the Candycane Shop.")
-		addToggle("AutoXmasGiftShop", "autoXmasGiftShop", "Auto Buy Christmas Giftshop", "Buys everything affordable in the Christmas Giftshop.")
-		local christmasStatus = christmasTab:AddParagraph({ Title = "Christmas Status", Content = "Turn on a feature above." })
-		local function setStatus(text) pcall(function() christmasStatus:SetDesc(text) end) end
-
-		local giftReadyAt, giftSkipUntil = {}, {}
-		local giftConnection = remoteEvent.OnClientEvent:Connect(function(action, name, ready)
-			if action == "GiveGiftsResult" and name ~= nil then
-				giftReadyAt[tostring(name)] = tonumber(ready) or (getCurrentTimestamp() + 60)
-			end
-		end)
-		local function holdAt(position)
-			local character = LocalPlayer.Character
-			local root = character and character:FindFirstChild("HumanoidRootPart")
-			if not root then return false end
-			character:PivotTo(CFrame.new(position))
-			root.AssemblyLinearVelocity = Vector3.zero
-			return true
-		end
-		-- Stands still for a task (egg teleports and hatching wait), then goes back.
-		local function whileAway(task)
-			local character = LocalPlayer.Character
-			local root = character and character:FindFirstChild("HumanoidRootPart")
-			if not root or not claimShopVisit() then return end
-			local home = root.CFrame
-			activeStates.BGSI_Lite_HoldPosition = true
-			if activeStates.BGSI_Lite_PauseHatching then activeStates.BGSI_Lite_PauseHatching(60) end
-			local ok, err = pcall(task)
-			activeStates.BGSI_Lite_HoldPosition = nil
-			activeStates.BGSI_Lite_HatchPauseUntil = 0
-			pcall(function() character:PivotTo(home) end)
-			closeShopWindow()
-			if not ok then warn("[larp] Christmas: " .. tostring(err)) end
-		end
-		local function giftPads()
-			local event = Workspace:FindFirstChild("Christmas26")
-			local folder = event and event:FindFirstChild("GiveGifts")
-			local pads = {}
-			for _, pad in ipairs(folder and folder:GetChildren() or {}) do
-				local activation = pad:FindFirstChild("Activation")
-				local root = activation and activation:FindFirstChild("Root")
-				if root then table.insert(pads, { name = pad.Name, root = root }) end
-			end
-			table.sort(pads, function(a, b) return (tonumber(a.name) or 0) < (tonumber(b.name) or 0) end)
-			return pads
-		end
-		local function padReady(pad)
-			if (giftReadyAt[pad.name] or 0) > getCurrentTimestamp() then return false end
-			if (giftSkipUntil[pad.name] or 0) > os.clock() then return false end
-			local billboard = pad.root:FindFirstChild("BillboardGui")
-			local title = billboard and billboard:FindFirstChild("Title")
-			return not (title and title:IsA("GuiObject") and not title.Visible)
-		end
-		-- Stand on the pad and keep asking until the server confirms (or two seconds pass).
-		local function giveAt(pad, since)
-			local target = pad.root.Position + Vector3.new(0, 3, 0)
-			local deadline, lastFire = tick() + 2, 0
-			while isCurrentRun() and tick() < deadline do
-				if (giftReadyAt[pad.name] or 0) > since then return true end
-				if not holdAt(target) then return false end
-				if tick() - lastFire >= 0.05 then
-					lastFire = tick()
-					pcall(remoteEvent.FireServer, remoteEvent, "GiveGifts", pad.name)
-				end
-				RunService.Heartbeat:Wait()
-			end
-			return (giftReadyAt[pad.name] or 0) > since
-		end
-		local function runHouseGifts()
-			local due = {}
-			for _, pad in ipairs(giftPads()) do
-				if padReady(pad) then table.insert(due, pad) end
-			end
-			if #due == 0 then return nil end
-			local given, since = 0, getCurrentTimestamp()
-			whileAway(function()
-				local todo = due
-				for _ = 0, 3 do
-					local missed = {}
-					for _, pad in ipairs(todo) do
-						if (giftReadyAt[pad.name] or 0) <= since and not giveAt(pad, since) then table.insert(missed, pad) end
-					end
-					task.wait(0.3)
-					todo = {}
-					for _, pad in ipairs(missed) do
-						if (giftReadyAt[pad.name] or 0) <= since then table.insert(todo, pad) end
-					end
-					if #todo == 0 then break end
-				end
-			end)
-			for _, pad in ipairs(due) do
-				if (giftReadyAt[pad.name] or 0) > since then given += 1 else giftSkipUntil[pad.name] = os.clock() + 60 end
-			end
-			return "Gave gifts at " .. given .. " of " .. #due .. " cabins."
-		end
-		local function runPresentRain()
-			local markers = Workspace:FindFirstChild("Markers")
-			markers = markers and markers:FindFirstChild("PresentRain")
-			local list = markers and markers:GetChildren() or {}
-			if #list == 0 then return nil end
-			whileAway(function()
-				for _, marker in ipairs(list) do
-					if marker.Parent then
-						local target = marker:GetAttribute("Target")
-						if typeof(target) == "CFrame" then holdAt(target.Position + Vector3.new(0, 3, 0)) end
-						for _ = 1, 3 do
-							pcall(remoteEvent.FireServer, remoteEvent, "CollectPresentRain", marker.Name)
-							task.wait(0.05)
-							if not marker.Parent then break end
-						end
-					end
-				end
-			end)
-			return "Collected present rain (" .. #list .. " giftboxes)."
-		end
-		local function runChest(playerData)
-			local chestName = "Peppermint Chest"
-			local cooldowns = type(playerData.Cooldowns) == "table" and playerData.Cooldowns or {}
-			if (tonumber(cooldowns[chestName]) or 0) > getCurrentTimestamp() then return nil end
-			local rendered = Workspace:FindFirstChild("Rendered")
-			local chests = rendered and rendered:FindFirstChild("Chests")
-			local chest = chests and chests:FindFirstChild(chestName)
-			local opened = false
-			whileAway(function()
-				if chest then
-					local okPivot, pivot = pcall(function() return chest:GetPivot() end)
-					if okPivot then holdAt(pivot.Position + Vector3.new(0, 4, 0)); task.wait(1) end
-				end
-				for _ = 1, 10 do
-					pcall(remoteEvent.FireServer, remoteEvent, "ClaimChest", chestName, true)
-					task.wait(0.3)
-					local data = profileStore:IsReady() and profileStore:Get() or nil
-					local now = type(data) == "table" and type(data.Cooldowns) == "table" and tonumber(data.Cooldowns[chestName]) or 0
-					if now > getCurrentTimestamp() then opened = true; break end
-				end
-			end)
-			return opened and "Opened the Peppermint Chest." or nil
-		end
-		local upgradeData
-		pcall(function() upgradeData = require(ReplicatedStorage.Shared.Data.Christmas26Upgrades) end)
-		local lastUpgradeTry = {}
-		local function runUpgrades(playerData)
-			if type(upgradeData) ~= "table" or type(playerData.Christmas26Upgrades) ~= "table" then return nil end
-			local gifts = tonumber(playerData.Gifts) or 0
-			for _, key in ipairs({ "Luck", "SecretLuck", "InfinityLuck" }) do
-				local info = upgradeData[key]
-				local level = tonumber(playerData.Christmas26Upgrades[key]) or 0
-				local nextUpgrade = type(info) == "table" and type(info.Upgrades) == "table" and info.Upgrades[level + 1] or nil
-				if nextUpgrade and gifts >= (tonumber(nextUpgrade.Cost) or math.huge)
-					and os.clock() - (lastUpgradeTry[key] or 0) >= 5 then
-					lastUpgradeTry[key] = os.clock()
-					pcall(remoteEvent.FireServer, remoteEvent, "BuyChristmas26Upgrade", key)
-					return "Bought " .. tostring(info.Name or key) .. " level " .. (level + 1) .. "."
-				end
-			end
-			return nil
-		end
-		local lastXmasBuy = {}
-		local function runShop(shopName, label)
-			local playerData = profileStore:IsReady() and profileStore:Get() or nil
-			if type(playerData) ~= "table" then return nil end
-			local bought = 0
-			for _, slot in ipairs(getLiveShopSlots(shopName, playerData)) do
-				local key = shopName .. "|" .. tostring(slot.Slot)
-				if shopSlotAffordable(playerData, slot) and os.clock() >= (lastXmasBuy[key] or 0) then
-					if buyShopSlot(shopName, slot.Slot, true) then bought += 1 else lastXmasBuy[key] = os.clock() + 30 end
-				end
-			end
-			closeShopWindow()
-			return bought > 0 and ("Bought " .. bought .. " item(s) in the " .. label .. ".") or nil
-		end
-		task.spawn(function()
-			while isCurrentRun() do
-				task.wait(2)
-				if Config.safeMode == true then continue end
-				local ok, err = pcall(function()
-					local playerData = profileStore:IsReady() and profileStore:Get() or nil
-					if type(playerData) ~= "table" then return end
-					local done
-					if Config.autoXmasPresentRain == true then done = runPresentRain() or done end
-					if Config.autoXmasGifts == true then done = runHouseGifts() or done end
-					if Config.autoXmasChest == true then done = runChest(playerData) or done end
-					if Config.autoXmasUpgrades == true then done = runUpgrades(playerData) or done end
-					if Config.autoXmasCandyShop == true then done = runShop("xmas26-shop", "Candycane Shop") or done end
-					if Config.autoXmasGiftShop == true then done = runShop("xmasgift-shop", "Christmas Giftshop") or done end
-					if done then setStatus(done) end
-				end)
-				if not ok then warn("[larp] Christmas pass failed: " .. tostring(err)) end
-			end
-			giftConnection:Disconnect()
-		end)
-	end
+	-- The Christmas tab (in the old Halloween tab's module) buys from the event shops with these.
+	activeStates.BGSI_Lite_ShopApi = {
+		getLiveShopSlots = getLiveShopSlots, shopSlotAffordable = shopSlotAffordable, buyShopSlot = buyShopSlot,
+		claimShopVisit = claimShopVisit, closeShopWindow = closeShopWindow,
+	}
 	gameTab:AddSection("Mystery Boxes")
 	local function getGiftNames()
 		local giftNames = {}
@@ -19645,12 +19560,15 @@ do
 					-- unequip requests; with automation paused for a moment they go straight
 					-- through. So pause (Safe Mode, not saved), equip, and restore.
 					activeStates.BGSI_Lite_EquipPetsCommand = function(command)
-						local previousSafeMode = Config.safeMode
+						-- The pause must never be saved: other code saving meanwhile would
+						-- otherwise leave the account in Safe Mode.
+						local previousSafeMode, realSaveConfig = Config.safeMode, saveConfig
+						saveConfig = function() end
 						Config.safeMode = true
 						task.wait(1.5)
 						local ok, result = pcall(equipPetsNow, command)
 						Config.safeMode = previousSafeMode
-						pcall(saveConfig)
+						saveConfig = realSaveConfig
 						if not ok then error(result, 0) end
 						return result
 					end
