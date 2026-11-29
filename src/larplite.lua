@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.11.29.2"
+activeStates.BGSI_Lite_ScriptVersion = "2026.11.29.3"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,13 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.11.29.3",
+		releasedAt = "November 29, 2026",
+		notes = {
+			{ title = "Items work with the game's Auto Hatch", description = "While using items or equipping pets, the account steps away from the egg so the game's Auto Hatch pauses.", icon = "zap" },
+		},
+	},
 	{
 		version = "2026.11.29.2",
 		releasedAt = "November 29, 2026",
@@ -15447,8 +15454,21 @@ do
 		activeStates.BGSI_Lite_AutomationPauseDepth = 1
 		saveConfig = function() end
 		Config.safeMode = true
-		task.wait(1.2)
+		-- The game's own Auto Hatch (toggled with R) only hatches within 16 studs of an egg
+		-- and Safe Mode can't stop it, so step 40 studs away for the action and come back.
+		local character = LocalPlayer.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		local home = root and root.CFrame
+		if root then
+			activeStates.BGSI_Lite_HoldPosition = true
+			pcall(function() character:PivotTo(home + home.RightVector * 40 + Vector3.new(0, 3, 0)) end)
+		end
+		task.wait(1.5)
 		local results = table.pack(pcall(action, ...))
+		if root and home then
+			pcall(function() character:PivotTo(home) end)
+			activeStates.BGSI_Lite_HoldPosition = nil
+		end
 		Config.safeMode = previousSafeMode
 		saveConfig = realSaveConfig
 		activeStates.BGSI_Lite_AutomationPauseDepth = 0
