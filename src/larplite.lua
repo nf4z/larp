@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.11.28.2"
+activeStates.BGSI_Lite_ScriptVersion = "2026.11.29.1"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,14 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.11.29.1",
+		releasedAt = "November 29, 2026",
+		notes = {
+			{ title = "Remote-only buying and items", description = "Shops, rerolls, potions, items and pet equips use the game's remotes directly; no windows open.", icon = "zap" },
+			{ title = "Every account on the dashboard", description = "Accounts that share the fleet key now turn dashboard sync on by themselves.", icon = "server" },
+		},
+	},
 	{
 		version = "2026.11.28.2",
 		releasedAt = "November 28, 2026",
@@ -3597,6 +3605,10 @@ do
 		if key and canUseFiles() then
 			pcall(writefile, SHARED_KEY_FILE, key)
 		end
+	end
+	if readShared() and Config.dashboardSyncEnabled ~= true then
+		Config.dashboardSyncEnabled = true
+		saveConfig()
 	end
 	local requestInFlight = false
 	local lastRequestAt = -math.huge
@@ -15418,154 +15430,66 @@ do
 	-- verified to do nothing), while a real button press - the button selected, then
 	-- Enter - makes the engine run the game's own handler, which the server accepts.
 	-- Verified live: one press of Use took Leaf Elixir IV from 228 to 227.
-	-- Generalised to every item the inventory can use: potions and the Golden Orb go
-	-- through the Use Multiple window, mystery boxes and powerup eggs through the prompt
-	-- their Use button opens, runes through their Confirm prompt, fragments one press each.
+	-- Pauses automation for one action. The server ignores item, equip and team requests
+	-- while hatching/enchanting floods it (verified live: the same request failed while
+	-- automation ran and went through with it paused). Safe Mode is used for the pause but
+	-- is never saved, and dashboard commands still run during it.
+	activeStates.BGSI_Lite_WithAutomationPaused = function(action, ...)
+		if (activeStates.BGSI_Lite_AutomationPauseDepth or 0) > 0 then return pcall(action, ...) end
+		local previousSafeMode, realSaveConfig = Config.safeMode, saveConfig
+		activeStates.BGSI_Lite_AutomationPauseDepth = 1
+		saveConfig = function() end
+		Config.safeMode = true
+		task.wait(1.2)
+		local results = table.pack(pcall(action, ...))
+		Config.safeMode = previousSafeMode
+		saveConfig = realSaveConfig
+		activeStates.BGSI_Lite_AutomationPauseDepth = 0
+		return table.unpack(results, 1, results.n)
+	end
+	-- Uses any usable item purely with the game's remotes (the same ones its inventory and
+	-- prompts send), in chunks of the game's own per-request limits, until the owned count
+	-- drops by the requested amount.
 	activeStates.BGSI_Lite_UseItemViaInventory = function(item, requestedAmount)
-		local GuiService = game:GetService("GuiService")
-		local screenGui = LocalPlayer.PlayerGui:FindFirstChild("ScreenGui")
-		local GuiFrame = require(ReplicatedStorage.Client.Gui.GuiFrame)
-		if not screenGui or not screenGui:FindFirstChild("Inventory") then return 0, "The inventory isn't loaded" end
-		if type(getconnections) ~= "function" or not VirtualInputManager then return 0, "This executor can't press game buttons" end
 		local itemType, itemName = tostring(item.Type or ""), tostring(item.Name or "")
 		local powerup = itemType == "Powerup" and type(giftData) == "table" and giftData[itemName] or nil
 		local powerupType = type(powerup) == "table" and powerup.Type or nil
-		local kind, verb, cap = nil, "Use", 250
-		if itemType == "Potion" or (itemType == "Powerup" and itemName == "Golden Orb") then
-			kind = "multi"
-		elseif powerupType == "Gift" then
-			kind, cap = "prompt", 50
-		elseif powerupType == "Egg" then
-			kind, verb, cap = "prompt", "Hatch", 12
-		elseif itemType == "Rune" then
-			kind, verb = "prompt", "Confirm"
-		elseif powerupType == "Fragment" then
-			kind = "single"
-		else
-			return 0, "This item can't be used from the inventory"
-		end
+		local cap
+		if itemType == "Potion" or itemName == "Golden Orb" then cap = 250
+		elseif powerupType == "Gift" then cap = 50
+		elseif powerupType == "Egg" then cap = 12
+		elseif itemType == "Rune" then cap = 1000
+		elseif powerupType == "Fragment" then cap = 1
+		else return 0, "This item can't be used from the dashboard" end
 		local function ownedNow()
 			local data = profileStore:IsReady() and profileStore:Get() or nil
 			local good, amount = pcall(itemUtil.GetOwnedAmount, itemUtil, data, item)
 			return good and math.max(0, math.floor(tonumber(amount) or 0)) or 0
 		end
-		local function buttonOf(node)
-			if not node then return nil end
-			if node:IsA("GuiButton") then return node end
-			return node:FindFirstChild("Activation") or node:FindFirstChildWhichIsA("GuiButton", true)
+		local function send(chunk)
+			if itemType == "Potion" then
+				if chunk > 1 then remoteEvent:FireServer("UsePotion", itemName, item.Level, chunk)
+				else remoteEvent:FireServer("UsePotion", itemName, item.Level) end
+			elseif itemType == "Rune" then remoteEvent:FireServer("UseRune", itemName, item.Tier, chunk)
+			elseif itemName == "Golden Orb" then remoteEvent:FireServer("UseGoldenOrb", chunk)
+			elseif powerupType == "Gift" then remoteEvent:FireServer("UseGift", itemName, chunk)
+			elseif powerupType == "Egg" then remoteEvent:FireServer("HatchPowerupEgg", itemName, chunk)
+			else remoteEvent:FireServer("UseFragment", (itemName:gsub(" Fragment$", ""))) end
 		end
-		local function fireLocal(node)
-			local button = buttonOf(node)
-			if not button then return false end
-			for _, connection in ipairs(getconnections(button.Activated)) do pcall(function() connection:Fire() end) end
-			return true
-		end
-		local function press(node)
-			local button = buttonOf(node)
-			if not button then return false end
-			GuiService.SelectedObject = button
-			task.wait(0.08)
-			VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Return, false, game)
-			task.wait(0.04)
-			VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Return, false, game)
-			task.wait(0.1)
-			if GuiService.SelectedObject == button then GuiService.SelectedObject = nil end
-			return true
-		end
-		local function clearPrompt()
-			local stale = screenGui:FindFirstChild("Prompt")
-			if stale then pcall(function() stale:Destroy() end) end
-		end
-		-- Finds a prompt button by its label ("Use 50", "Hatch", "Confirm" ...).
-		local function promptButton(prompt, labels)
-			for _, node in ipairs(prompt:GetDescendants()) do
-				if node.Name == "Label" and node:IsA("TextLabel") and table.find(labels, node.Text) then
-					return buttonOf(node.Parent)
-				end
-			end
-			return nil
-		end
-		local inventory = screenGui.Inventory
-		local suffix = itemType == "Rune" and item.Tier or itemType == "Potion" and item.Level or nil
-		local frameName = suffix and (itemName .. "/" .. tostring(suffix)) or itemName
-		local function selectItem()
-			pcall(function() GuiFrame:Open("Inventory") end)
-			task.wait(0.3)
-			fireLocal(inventory.Frame.Sidebar.Buttons:FindFirstChild("Items"))
-			task.wait(0.2)
-			local entry = inventory.Frame.Inner.Items:FindFirstChild(frameName, true)
-			if not entry then return false end
-			return fireLocal(entry:FindFirstChild("Inner") and entry.Inner:FindFirstChild("Button") or entry)
-		end
-		local details = inventory.Frame.Inner.Items.Details.Buttons
-		-- The script's own popup closer destroys every game prompt, which included the Use
-		-- Multiple window. Hold it off while this runs (restored below, never saved).
-		local previousAutoClose = Config.autoClosePopups
-		Config.autoClosePopups = false
-		activeStates.BGSI_Lite_InventoryUseActive = true
-		local singleOnly = kind == "single"
 		local before = ownedNow()
 		local target = math.max(0, before - requestedAmount)
-		local stalls = 0
 		local lastError
-		while isCurrentRun() and ownedNow() > target and stalls < 3 do
-			if activeStates.BGSI_Lite_PauseHatching then activeStates.BGSI_Lite_PauseHatching(6) end
-			local current = ownedNow()
-			local chunk = math.min(current - target, cap, current)
-			clearPrompt()
-			if not selectItem() then
-				lastError = "Couldn't find " .. frameName .. " in the inventory"
-				break
+		local ok, err = activeStates.BGSI_Lite_WithAutomationPaused(function()
+			local stalls = 0
+			while isCurrentRun() and ownedNow() > target and stalls < 4 do
+				local current = ownedNow()
+				pcall(send, math.min(current - target, cap))
+				local deadline = tick() + 3
+				repeat task.wait(0.1) until ownedNow() < current or tick() >= deadline
+				if ownedNow() < current then stalls = 0 else stalls += 1; lastError = "The game didn't take the item" end
 			end
-			if (kind == "multi" and (chunk <= 1 or singleOnly)) or kind == "single"
-				or (kind == "prompt" and itemType == "Rune" and current == 1) then
-				-- One per press; also the fallback when the Use Multiple window won't cooperate.
-				local presses = itemType == "Rune" and 1 or math.min(current - target, 25)
-				for _ = 1, presses do
-					press(details.Use)
-					task.wait(0.05)
-				end
-			else
-				-- Opening either window is client-only (it just builds the prompt); only the
-				-- final button press has to be a real one.
-				fireLocal(kind == "multi" and details.Multi or details.Use)
-				local prompt
-				local promptDeadline = tick() + 3
-				repeat
-					task.wait(0.1)
-					prompt = screenGui:FindFirstChild("Prompt")
-				until prompt or tick() >= promptDeadline
-				if not prompt then
-					lastError = "The game's use window didn't open"
-					if kind == "multi" then singleOnly = true else stalls += 1 end
-					continue
-				end
-				local box = prompt:FindFirstChild("TextBox", true)
-				if box then box.Text = tostring(chunk) end
-				task.wait(0.25)
-				local labels = kind == "multi" and { "Use " .. tostring(chunk) }
-					or { verb .. " " .. tostring(chunk), verb }
-				local useButton = promptButton(prompt, labels)
-				if not useButton then
-					local closeButton = promptButton(prompt, { "Close" })
-					lastError = closeButton and itemType == "Rune" and "That rune is still active, so the game won't apply another yet"
-						or closeButton and powerupType == "Gift" and "Open the gifts already on the ground first"
-						or ("The game's use window had no '" .. labels[1] .. "' button")
-					clearPrompt()
-					if kind == "multi" then singleOnly = true; continue end
-					break
-				end
-				press(useButton)
-			end
-			local deadline = tick() + 4
-			repeat task.wait(0.1) until ownedNow() < current or tick() >= deadline
-			if ownedNow() < current then stalls = 0 else stalls += 1; lastError = lastError or "The game didn't take the item" end
-		end
-		clearPrompt()
-		pcall(function() GuiFrame:Close("Inventory") end)
-		Config.autoClosePopups = previousAutoClose
-		activeStates.BGSI_Lite_InventoryUseActive = nil
-		GuiService.SelectedObject = nil
+		end)
+		if not ok then lastError = tostring(err) end
 		local used = math.max(0, before - ownedNow())
 		return used, used < requestedAmount and lastError or nil
 	end
@@ -17563,43 +17487,31 @@ do
 		shopWindowOpenedByScript = false
 		pcall(function() require(ReplicatedStorage.Client.Gui.GuiFrame):Close("ItemShop") end)
 	end
+	-- Purely remote: stand at the shop (the server only sells there), send BuyShopItem and
+	-- check the slot's bought count went up. Buy All falls back to single buys when the
+	-- whole stack costs more than you have.
 	local function buyShopSlot(shopName, slotIndex, buyAll, stayPut)
 		if not claimShopVisit() then return false end
 		local nearShop = stayPut or standAtShop(shopName)
 		activeStates.BGSI_Lite_LastShopBuyNote = shopName .. " slot " .. tostring(slotIndex) .. (nearShop and " at shop" or " shop not loaded")
-		-- A shop that isn't in the world (like the merchant on weekdays) can't sell anything.
-		local shopGui = nearShop and openShopWindow(shopName)
-		local entry = shopGui and shopGui.Frame.Main.ScrollingFrame:FindFirstChild("Item" .. tostring(slotIndex))
-		local buttons = entry and entry:FindFirstChild("Buttons")
-		local holder = buttons and buttons:FindFirstChild("BuyAll")
-		if not (holder and buyAll and holder.Visible) then holder = buttons and buttons:FindFirstChild("Buy") end
-		local button = holder and holder:FindFirstChild("Button")
-		if button and button.Visible ~= false then
-			local function boughtCount()
-				local data = profileStore:IsReady() and profileStore:Get() or nil
-				local state = type(data) == "table" and type(data.Shops) == "table" and data.Shops[shopName] or nil
-				return type(state) == "table" and type(state.Bought) == "table" and tonumber(state.Bought[slotIndex]) or 0
-			end
-			local before = boughtCount()
-			local function landed()
-				local deadline = tick() + 1.5
-				repeat task.wait(0.1) until boughtCount() > before or tick() >= deadline
-				return boughtCount() > before
-			end
-			pressGameButton(button)
-			if landed() then activeStates.BGSI_Lite_LastShopBuyNote ..= " | bought"; return true end
-			-- Buy All can be refused when the full amount costs more than you have; one at a time still works.
-			local single = holder.Name == "BuyAll" and buttons:FindFirstChild("Buy")
-			single = single and single:FindFirstChild("Button")
-			if single then
-				pressGameButton(single)
-				if landed() then activeStates.BGSI_Lite_LastShopBuyNote ..= " | bought one"; return true end
-			end
-			activeStates.BGSI_Lite_LastShopBuyNote ..= " | not bought"
-			return false
+		if not nearShop then return false end
+		local function boughtCount()
+			local data = profileStore:IsReady() and profileStore:Get() or nil
+			local state = type(data) == "table" and type(data.Shops) == "table" and data.Shops[shopName] or nil
+			return type(state) == "table" and type(state.Bought) == "table" and tonumber(state.Bought[slotIndex]) or 0
 		end
-		activeStates.BGSI_Lite_LastShopBuyNote ..= " | no button (window " .. tostring(shopGui ~= nil) .. ")"
-		pcall(function() remoteEvent:FireServer("BuyShopItem", shopName, slotIndex, buyAll == true) end)
+		local before = boughtCount()
+		for attempt = 1, 4 do
+			pcall(remoteEvent.FireServer, remoteEvent, "BuyShopItem", shopName, slotIndex, buyAll == true)
+			local deadline = tick() + 1
+			repeat task.wait(0.1) until boughtCount() > before or tick() >= deadline
+			if boughtCount() > before then
+				activeStates.BGSI_Lite_LastShopBuyNote ..= " | bought"
+				return true
+			end
+			if attempt == 2 then buyAll = false end
+		end
+		activeStates.BGSI_Lite_LastShopBuyNote ..= " | not bought"
 		return false
 	end
 	activeStates.BGSI_Lite_BuyShopSlot = buyShopSlot
@@ -17640,14 +17552,8 @@ do
 			and tonumber(playerData.ShopFreeRerolls.Used) or 0
 		if not ok or used >= (tonumber(maxRerolls) or 0) then return false end
 		local previousPeriod, previousBegan = oldState.Period, oldState.Began
-		local shopGui = claimShopVisit() and standAtShop(shopName) and openShopWindow(shopName)
-		local rerollButton = shopGui and shopGui.Frame:FindFirstChild("FreeReroll")
-		rerollButton = rerollButton and rerollButton:FindFirstChild("Reroll") and rerollButton.Reroll:FindFirstChild("Button")
-		if rerollButton then
-			pressGameButton(rerollButton)
-		elseif not pcall(function() remoteEvent:FireServer("ShopFreeReroll", shopName) end) then
-			return false
-		end
+		if not (claimShopVisit() and standAtShop(shopName)) then return false end
+		if not pcall(function() remoteEvent:FireServer("ShopFreeReroll", shopName) end) then return false end
 		local deadline = tick() + 2
 		repeat
 			task.wait(0.1)
@@ -19560,15 +19466,7 @@ do
 					-- unequip requests; with automation paused for a moment they go straight
 					-- through. So pause (Safe Mode, not saved), equip, and restore.
 					activeStates.BGSI_Lite_EquipPetsCommand = function(command)
-						-- The pause must never be saved: other code saving meanwhile would
-						-- otherwise leave the account in Safe Mode.
-						local previousSafeMode, realSaveConfig = Config.safeMode, saveConfig
-						saveConfig = function() end
-						Config.safeMode = true
-						task.wait(1.5)
-						local ok, result = pcall(equipPetsNow, command)
-						Config.safeMode = previousSafeMode
-						saveConfig = realSaveConfig
+						local ok, result = activeStates.BGSI_Lite_WithAutomationPaused(equipPetsNow, command)
 						if not ok then error(result, 0) end
 						return result
 					end
@@ -19717,14 +19615,11 @@ do
 						end
 						local function setEquipped(petId, equip)
 							local function done() return (teamIds(getData())[petId] == true) == equip end
-							remoteEvent:FireServer(equip and "EquipPet" or "UnequipPet", petId)
-							if waitUntil(done, 2.5) then return true end
-							-- Fallback: the inventory's own button.
-							local buttons = inventory and inventory.Frame.Inner.Pets.Details.Buttons
-							if selectInInventory(petId, not equip) and buttons then
-								press(buttons:FindFirstChild(equip and "Equip" or "Unequip"))
+							for _ = 1, 3 do
+								remoteEvent:FireServer(equip and "EquipPet" or "UnequipPet", petId)
+								if waitUntil(done, 1.5) then return true end
 							end
-							return waitUntil(done, 3)
+							return false
 						end
 						for _, petId in ipairs(toRemove) do
 							setEquipped(petId, false)
@@ -20800,7 +20695,8 @@ do
 									local commandId = tonumber(dashboardCommand.id)
 									if commandId and not activeStates.BGSI_Lite_DashboardHandledCommands[commandId] then
 										activeStates.BGSI_Lite_DashboardHandledCommands[commandId] = true
-										if Config.safeMode == true and dashboardCommand.type ~= "apply-config" then
+										if Config.safeMode == true and dashboardCommand.type ~= "apply-config"
+											and (activeStates.BGSI_Lite_AutomationPauseDepth or 0) == 0 then
 											table.insert(pendingDashboardCommandResults, {
 												id = commandId,
 												success = false,
