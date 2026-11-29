@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.11.29.3"
+activeStates.BGSI_Lite_ScriptVersion = "2026.11.29.4"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,14 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.11.29.4",
+		releasedAt = "November 29, 2026",
+		notes = {
+			{ title = "Auto Refill Currency", description = "Out of an egg's currency, it switches to a team for it, Equip Best, farms it, then returns to hatching.", icon = "coins" },
+			{ title = "Detailed dashboard activity", description = "The dashboard shows exactly what each account is doing and updates every 25 seconds.", icon = "activity" },
+		},
+	},
 	{
 		version = "2026.11.29.3",
 		releasedAt = "November 29, 2026",
@@ -8855,6 +8863,7 @@ do
 		ticketPickupTaskRunning = false
 	end
 	activeStates.BGSI_Lite_RunTicketPickupTask = runTicketPickupTask
+	activeStates.BGSI_Lite_CollectPickups = collectVisibleRenderedPickups
 
 	local function runPearlMysteryBoxTask(
 		scriptStateGetQuest,
@@ -13468,7 +13477,13 @@ do
 	-- Halloween ended: its automation stays off.
 	Config.autoTrickOrTreat = false
 	Config.autoHalloweenChest = false
-	local function setStatus(text) pcall(function() christmasStatus:SetDesc(text) end) end
+	local function setStatus(text)
+		pcall(function() christmasStatus:SetDesc(text) end)
+		text = tostring(text)
+		if not (text:find("^Waiting") or text:find("Safe Mode") or text:find("isn't loaded")) then
+			activeStates.BGSI_Lite_ActivityDetail = { text = "Christmas: " .. text, level = "collect", at = tick() }
+		end
+	end
 
 	local giftReadyAt, giftSkipUntil = {}, {}
 	local giftConnection = remoteEvent.OnClientEvent:Connect(function(action, name, ready)
@@ -15506,6 +15521,7 @@ do
 		local before = ownedNow()
 		local target = math.max(0, before - requestedAmount)
 		local lastError
+		activeStates.BGSI_Lite_ActivityDetail = { text = "Using " .. tostring(requestedAmount) .. " " .. itemName, level = "collect", at = tick() }
 		local ok, err = activeStates.BGSI_Lite_WithAutomationPaused(function()
 			local stalls = 0
 			while isCurrentRun() and ownedNow() > target and stalls < 4 do
@@ -17679,6 +17695,7 @@ do
 		local nearShop = stayPut or standAtShop(shopName)
 		activeStates.BGSI_Lite_LastShopBuyNote = shopName .. " slot " .. tostring(slotIndex) .. (nearShop and " at shop" or " shop not loaded")
 		if not nearShop then return false end
+		activeStates.BGSI_Lite_ActivityDetail = { text = "Buying from " .. tostring(shopName), level = "collect", at = tick() }
 		local function boughtCount()
 			local data = profileStore:IsReady() and profileStore:Get() or nil
 			local state = type(data) == "table" and type(data.Shops) == "table" and data.Shops[shopName] or nil
@@ -18104,6 +18121,167 @@ do
 			end)
 		end
 	end)
+	-- Out of currency: when the egg being hatched costs more than this account has, switch to
+	-- a team named after that currency (an empty team is renamed to it), Equip Best sorted by
+	-- that currency (the game's own sort: "EquipBestPets", key), farm that currency's pickups
+	-- until there is enough for a good while, then go back to the old team and egg.
+	do
+		if type(Config.autoCurrencyRefill) ~= "boolean" then Config.autoCurrencyRefill = false end
+		gameTab:AddToggle("AutoCurrencyRefill", {
+			Title = "Auto Refill Currency",
+			Description = "When the egg's currency runs out: switch to a team for that currency, Equip Best for it, farm it, then go back to hatching.",
+			Default = Config.autoCurrencyRefill == true,
+			Callback = function(enabled) Config.autoCurrencyRefill = enabled == true; saveConfig() end,
+		})
+		local FARMS = {
+			Coins = { world = "The Overworld", label = "Coins" },
+			Gems = { world = "The Overworld", label = "Gems" },
+			Tickets = { world = "Minigame Paradise", label = "Tickets", spot = CFrame.new(9913.1104, 26.3498, 185.9215) },
+			Pearls = { world = "Seven Seas", label = "Pearls", spot = CFrame.new(-23666.748, 7.887, -2.197) },
+			Candycanes = { label = "Candycanes", event = "Christmas26" },
+		}
+		local function setActivity(text, level)
+			activeStates.BGSI_Lite_ActivityDetail = { text = text, level = level or "collect", at = tick() }
+		end
+		local function short(value)
+			value = tonumber(value) or 0
+			for _, unit in ipairs({ { 1e15, "Qa" }, { 1e12, "T" }, { 1e9, "B" }, { 1e6, "M" }, { 1e3, "K" } }) do
+				if value >= unit[1] then return (string.format("%.1f", value / unit[1]):gsub("%.0$", "")) .. unit[2] end
+			end
+			return tostring(math.floor(value))
+		end
+		local function getData() return profileStore:IsReady() and profileStore:Get() or nil end
+		local function owned(data, currency)
+			local good, amount = pcall(itemUtil.GetOwnedAmount, itemUtil, data, { Type = "Currency", Currency = currency })
+			return good and tonumber(amount) or tonumber(type(data) == "table" and data[currency]) or 0
+		end
+		-- The egg being hatched, its currency, and what a full hatch costs.
+		local function shortfall(data)
+			local egg = tostring(activeStates.BGSI_Lite_CurrentEggName or "")
+			if egg == "" or egg == "None" then egg = tostring(Config.selectedEgg or "") end
+			if egg == "" then return nil end
+			local good, cost = pcall(statsUtil.GetEggCost, statsUtil, LocalPlayer, data, egg)
+			if not good or type(cost) ~= "table" or cost.Type ~= "Currency" or type(cost.Currency) ~= "string" then return nil end
+			local okMax, hatches = pcall(statsUtil.GetMaxEggHatches, statsUtil, data)
+			local need = (tonumber(cost.Amount) or 0) * math.max(1, okMax and tonumber(hatches) or 1)
+			if need <= 0 or owned(data, cost.Currency) >= need then return nil end
+			return cost.Currency, need, egg
+		end
+		local function findTeam(data, label)
+			local empty
+			for index, team in ipairs(type(data.Teams) == "table" and data.Teams or {}) do
+				if type(team) == "table" then
+					if tostring(team.Name or ""):lower() == label:lower() then return index end
+					if not empty and (type(team.Pets) ~= "table" or #team.Pets == 0) then empty = index end
+				end
+			end
+			return empty
+		end
+		local function waitFor(check, seconds)
+			local deadline = tick() + (seconds or 3)
+			repeat task.wait(0.1) until check() or tick() >= deadline
+			return check()
+		end
+		local function standAt(cframe)
+			local character = LocalPlayer.Character
+			local root = character and character:FindFirstChild("HumanoidRootPart")
+			if root and cframe then
+				pcall(function() character:PivotTo(cframe + Vector3.new(0, 4, 0)) end)
+				root.AssemblyLinearVelocity = Vector3.zero
+			end
+		end
+		local function farmSpot(farm)
+			if farm.spot then return farm.spot end
+			if farm.event then
+				local event = Workspace:FindFirstChild(farm.event)
+				local spawn = event and event:FindFirstChild("Spawn")
+				return spawn and spawn:GetPivot() or nil
+			end
+			local worlds = Workspace:FindFirstChild("Worlds")
+			local world = worlds and worlds:FindFirstChild(farm.world)
+			local spawn = world and world:FindFirstChild("PortalSpawn")
+			return spawn and spawn:GetPivot() or nil
+		end
+		local function runRefill(currency, need, egg)
+			local farm = FARMS[currency]
+			local data = getData()
+			if not farm or type(data) ~= "table" then
+				setActivity("Out of " .. currency .. " for " .. egg .. " (this currency can't be farmed automatically)", "idle")
+				return
+			end
+			local character = LocalPlayer.Character
+			local root = character and character:FindFirstChild("HumanoidRootPart")
+			if not root then return end
+			local home, previousTeam = root.CFrame, data.TeamEquipped
+			local target = need * math.max(5, tonumber(Config.currencyRefillHatches) or 25)
+			activeStates.BGSI_Lite_CurrencyRefillActive = true
+			-- Team: one named after the currency, or an empty one renamed to it, then Equip Best for it.
+			local teamIndex = findTeam(data, farm.label)
+			if teamIndex then
+				setActivity("Out of " .. currency .. ": setting up a " .. farm.label .. " team", "collect")
+				activeStates.BGSI_Lite_WithAutomationPaused(function()
+					if getData().TeamEquipped ~= teamIndex then
+						remoteEvent:FireServer("EquipTeam", teamIndex)
+						waitFor(function() return getData().TeamEquipped == teamIndex end)
+					end
+					local team = getData().Teams[teamIndex]
+					if type(team) == "table" and tostring(team.Name or "") ~= farm.label then
+						remoteEvent:FireServer("RenameTeam", farm.label)
+						task.wait(0.5)
+					end
+					remoteEvent:FireServer("EquipBestPets", currency)
+					task.wait(1)
+				end)
+			end
+			-- Farm: stand at the currency's spot and collect its pickups until there's enough.
+			activeStates.BGSI_Lite_HoldPosition = true
+			local spot = farmSpot(farm)
+			standAt(spot)
+			task.wait(2)
+			local deadline = tick() + 900
+			while isCurrentRun() and Config.autoCurrencyRefill == true and Config.safeMode ~= true
+				and owned(getData(), currency) < target and tick() < deadline do
+				if activeStates.BGSI_Lite_PauseHatching then activeStates.BGSI_Lite_PauseHatching(10) end
+				local collected = activeStates.BGSI_Lite_CollectPickups and activeStates.BGSI_Lite_CollectPickups(20) or 0
+				setActivity(string.format("Out of %s for %s: farming %s (%s / %s)", currency, egg, farm.label,
+					short(owned(getData(), currency)), short(target)), "collect")
+				if collected == 0 and spot and (root.Position - spot.Position).Magnitude > 60 then standAt(spot) end
+				task.wait(collected > 0 and 0.2 or 1)
+			end
+			-- Back to the old team and the egg.
+			activeStates.BGSI_Lite_HoldPosition = nil
+			if teamIndex and previousTeam and previousTeam ~= teamIndex then
+				setActivity("Refilled " .. farm.label .. ": switching back to the hatch team", "hatch")
+				activeStates.BGSI_Lite_WithAutomationPaused(function()
+					remoteEvent:FireServer("EquipTeam", previousTeam)
+					waitFor(function() return getData().TeamEquipped == previousTeam end)
+				end)
+			end
+			pcall(function() character:PivotTo(home) end)
+			activeStates.BGSI_Lite_HatchPauseUntil = 0
+			activeStates.BGSI_Lite_ForceAutoHatchTeleport = true
+			activeStates.BGSI_Lite_CurrencyRefillActive = nil
+			setActivity("Back to hatching " .. egg .. " with " .. short(owned(getData(), currency)) .. " " .. farm.label, "hatch")
+		end
+		task.spawn(function()
+			while isCurrentRun() do
+				task.wait(3)
+				if Config.autoCurrencyRefill ~= true or Config.safeMode == true
+					or (activeStates.BGSI_Lite_AutomationPauseDepth or 0) > 0 then continue end
+				local ok, err = pcall(function()
+					local data = getData()
+					if type(data) ~= "table" then return end
+					local currency, need, egg = shortfall(data)
+					if currency then runRefill(currency, need, egg) end
+				end)
+				if not ok then
+					activeStates.BGSI_Lite_HoldPosition = nil
+					activeStates.BGSI_Lite_CurrencyRefillActive = nil
+					warn("[larp] Currency refill: " .. tostring(err))
+				end
+			end
+		end)
+	end
 	-- The Christmas tab (in the old Halloween tab's module) buys from the event shops with these.
 	activeStates.BGSI_Lite_ShopApi = {
 		getLiveShopSlots = getLiveShopSlots, shopSlotAffordable = shopSlotAffordable, buyShopSlot = buyShopSlot,
@@ -18758,7 +18936,8 @@ do
 							end
 							table.insert(pets, {
 								name = item.Name,
-								rarity = type(petInfo) == "table" and tostring(petInfo.Rarity or "") or "",
+								-- Celestial, Infinity and Void are flags on Secret pets; report the real tier.
+								rarity = type(petInfo) == "table" and tostring(activeStates.BGSI_Lite_ResolvePetRarity({ Name = item.Name }, petInfo) or petInfo.Rarity or "") or "",
 								imageAssetId = assetId,
 								chance = tonumber(entry.Chance),
 							})
@@ -19650,6 +19829,7 @@ do
 					-- unequip requests; with automation paused for a moment they go straight
 					-- through. So pause (Safe Mode, not saved), equip, and restore.
 					activeStates.BGSI_Lite_EquipPetsCommand = function(command)
+						activeStates.BGSI_Lite_ActivityDetail = { text = "Equipping pets from the dashboard", level = "collect", at = tick() }
 						local ok, result = activeStates.BGSI_Lite_WithAutomationPaused(equipPetsNow, command)
 						if not ok then error(result, 0) end
 						return result
@@ -20408,6 +20588,10 @@ do
 					end
 
 					local function getDashboardActivity(currentEggName, isHatching)
+						local detail = activeStates.BGSI_Lite_ActivityDetail
+						if type(detail) == "table" and tick() - (tonumber(detail.at) or 0) < 30 then
+							return tostring(detail.text), tostring(detail.level or "collect")
+						end
 						if Config.safeMode == true then
 							return "Safe Mode", "idle"
 						end
