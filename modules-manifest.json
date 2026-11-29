@@ -1,14 +1,14 @@
 {
-  "version": "2026.11.29.1",
+  "version": "2026.11.29.2",
   "modules": {
     "core": {
-      "path": "modules/core/dcdeecf440072f9614ab.lua",
-      "bytes": 492913,
+      "path": "modules/core/88747d809211fe57d1ab.lua",
+      "bytes": 493423,
       "blocks": 21
     },
     "changelog": {
-      "path": "modules/changelog/c0447e13c407ec98ce15.lua",
-      "bytes": 86026,
+      "path": "modules/changelog/783a55b518a09af19821.lua",
+      "bytes": 86280,
       "blocks": 1
     },
     "main": {
@@ -52,8 +52,8 @@
       "blocks": 2
     },
     "potions": {
-      "path": "modules/potions/e56deac9b21bd9a48bd9.lua",
-      "bytes": 51445,
+      "path": "modules/potions/8a25996daff1fc28bb80.lua",
+      "bytes": 58685,
       "blocks": 2
     },
     "rifts": {

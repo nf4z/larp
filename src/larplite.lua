@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.11.29.1"
+activeStates.BGSI_Lite_ScriptVersion = "2026.11.29.2"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,13 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.11.29.2",
+		releasedAt = "November 29, 2026",
+		notes = {
+			{ title = "Eggs Hatched in hatch webhooks", description = "Hatch webhooks show how many of that egg the account has opened, right under the egg.", icon = "egg" },
+		},
+	},
 	{
 		version = "2026.11.29.1",
 		releasedAt = "November 29, 2026",
@@ -15491,6 +15498,163 @@ do
 		end)
 		if not ok then lastError = tostring(err) end
 		local used = math.max(0, before - ownedNow())
+		-- Verified live: potion requests sent by the script are ignored on some executors
+		-- even with automation paused, while the inventory's own Use button works. Only
+		-- then, the rest goes through the game's buttons.
+		if used < requestedAmount and activeStates.BGSI_Lite_UseItemViaButtons then
+			local more, buttonError = activeStates.BGSI_Lite_UseItemViaButtons(item, requestedAmount - used)
+			used += more or 0
+			lastError = buttonError or lastError
+		end
+		return used, used < requestedAmount and lastError or nil
+	end
+	-- Button fallback (the inventory's own Use / Use Multiple), only when remotes are ignored.
+	activeStates.BGSI_Lite_UseItemViaButtons = function(item, requestedAmount)
+		local GuiService = game:GetService("GuiService")
+		local screenGui = LocalPlayer.PlayerGui:FindFirstChild("ScreenGui")
+		local GuiFrame = require(ReplicatedStorage.Client.Gui.GuiFrame)
+		if not screenGui or not screenGui:FindFirstChild("Inventory") then return 0, "The inventory isn't loaded" end
+		if type(getconnections) ~= "function" or not VirtualInputManager then return 0, "This executor can't press game buttons" end
+		local itemType, itemName = tostring(item.Type or ""), tostring(item.Name or "")
+		local powerup = itemType == "Powerup" and type(giftData) == "table" and giftData[itemName] or nil
+		local powerupType = type(powerup) == "table" and powerup.Type or nil
+		local kind, verb, cap = nil, "Use", 250
+		if itemType == "Potion" or (itemType == "Powerup" and itemName == "Golden Orb") then
+			kind = "multi"
+		elseif powerupType == "Gift" then
+			kind, cap = "prompt", 50
+		elseif powerupType == "Egg" then
+			kind, verb, cap = "prompt", "Hatch", 12
+		elseif itemType == "Rune" then
+			kind, verb = "prompt", "Confirm"
+		elseif powerupType == "Fragment" then
+			kind = "single"
+		else
+			return 0, "This item can't be used from the inventory"
+		end
+		local function ownedNow()
+			local data = profileStore:IsReady() and profileStore:Get() or nil
+			local good, amount = pcall(itemUtil.GetOwnedAmount, itemUtil, data, item)
+			return good and math.max(0, math.floor(tonumber(amount) or 0)) or 0
+		end
+		local function buttonOf(node)
+			if not node then return nil end
+			if node:IsA("GuiButton") then return node end
+			return node:FindFirstChild("Activation") or node:FindFirstChildWhichIsA("GuiButton", true)
+		end
+		local function fireLocal(node)
+			local button = buttonOf(node)
+			if not button then return false end
+			for _, connection in ipairs(getconnections(button.Activated)) do pcall(function() connection:Fire() end) end
+			return true
+		end
+		local function press(node)
+			local button = buttonOf(node)
+			if not button then return false end
+			GuiService.SelectedObject = button
+			task.wait(0.08)
+			VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Return, false, game)
+			task.wait(0.04)
+			VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Return, false, game)
+			task.wait(0.1)
+			if GuiService.SelectedObject == button then GuiService.SelectedObject = nil end
+			return true
+		end
+		local function clearPrompt()
+			local stale = screenGui:FindFirstChild("Prompt")
+			if stale then pcall(function() stale:Destroy() end) end
+		end
+		-- Finds a prompt button by its label ("Use 50", "Hatch", "Confirm" ...).
+		local function promptButton(prompt, labels)
+			for _, node in ipairs(prompt:GetDescendants()) do
+				if node.Name == "Label" and node:IsA("TextLabel") and table.find(labels, node.Text) then
+					return buttonOf(node.Parent)
+				end
+			end
+			return nil
+		end
+		local inventory = screenGui.Inventory
+		local suffix = itemType == "Rune" and item.Tier or itemType == "Potion" and item.Level or nil
+		local frameName = suffix and (itemName .. "/" .. tostring(suffix)) or itemName
+		local function selectItem()
+			pcall(function() GuiFrame:Open("Inventory") end)
+			task.wait(0.3)
+			fireLocal(inventory.Frame.Sidebar.Buttons:FindFirstChild("Items"))
+			task.wait(0.2)
+			local entry = inventory.Frame.Inner.Items:FindFirstChild(frameName, true)
+			if not entry then return false end
+			return fireLocal(entry:FindFirstChild("Inner") and entry.Inner:FindFirstChild("Button") or entry)
+		end
+		local details = inventory.Frame.Inner.Items.Details.Buttons
+		-- The script's own popup closer destroys every game prompt, which included the Use
+		-- Multiple window. Hold it off while this runs (restored below, never saved).
+		local previousAutoClose = Config.autoClosePopups
+		Config.autoClosePopups = false
+		activeStates.BGSI_Lite_InventoryUseActive = true
+		local singleOnly = kind == "single"
+		local before = ownedNow()
+		local target = math.max(0, before - requestedAmount)
+		local stalls = 0
+		local lastError
+		while isCurrentRun() and ownedNow() > target and stalls < 3 do
+			if activeStates.BGSI_Lite_PauseHatching then activeStates.BGSI_Lite_PauseHatching(6) end
+			local current = ownedNow()
+			local chunk = math.min(current - target, cap, current)
+			clearPrompt()
+			if not selectItem() then
+				lastError = "Couldn't find " .. frameName .. " in the inventory"
+				break
+			end
+			if (kind == "multi" and (chunk <= 1 or singleOnly)) or kind == "single"
+				or (kind == "prompt" and itemType == "Rune" and current == 1) then
+				-- One per press; also the fallback when the Use Multiple window won't cooperate.
+				local presses = itemType == "Rune" and 1 or math.min(current - target, 25)
+				for _ = 1, presses do
+					press(details.Use)
+					task.wait(0.05)
+				end
+			else
+				-- Opening either window is client-only (it just builds the prompt); only the
+				-- final button press has to be a real one.
+				fireLocal(kind == "multi" and details.Multi or details.Use)
+				local prompt
+				local promptDeadline = tick() + 3
+				repeat
+					task.wait(0.1)
+					prompt = screenGui:FindFirstChild("Prompt")
+				until prompt or tick() >= promptDeadline
+				if not prompt then
+					lastError = "The game's use window didn't open"
+					if kind == "multi" then singleOnly = true else stalls += 1 end
+					continue
+				end
+				local box = prompt:FindFirstChild("TextBox", true)
+				if box then box.Text = tostring(chunk) end
+				task.wait(0.25)
+				local labels = kind == "multi" and { "Use " .. tostring(chunk) }
+					or { verb .. " " .. tostring(chunk), verb }
+				local useButton = promptButton(prompt, labels)
+				if not useButton then
+					local closeButton = promptButton(prompt, { "Close" })
+					lastError = closeButton and itemType == "Rune" and "That rune is still active, so the game won't apply another yet"
+						or closeButton and powerupType == "Gift" and "Open the gifts already on the ground first"
+						or ("The game's use window had no '" .. labels[1] .. "' button")
+					clearPrompt()
+					if kind == "multi" then singleOnly = true; continue end
+					break
+				end
+				press(useButton)
+			end
+			local deadline = tick() + 4
+			repeat task.wait(0.1) until ownedNow() < current or tick() >= deadline
+			if ownedNow() < current then stalls = 0 else stalls += 1; lastError = lastError or "The game didn't take the item" end
+		end
+		clearPrompt()
+		pcall(function() GuiFrame:Close("Inventory") end)
+		Config.autoClosePopups = previousAutoClose
+		activeStates.BGSI_Lite_InventoryUseActive = nil
+		GuiService.SelectedObject = nil
+		local used = math.max(0, before - ownedNow())
 		return used, used < requestedAmount and lastError or nil
 	end
 	activeStates.BGSI_Lite_UsePotionViaInventory = function(potionName, potionLevel, requestedAmount, potionItem)
@@ -29299,6 +29463,15 @@ activeStates.BGSI_Lite_InstallPetWebhookListener = function()
 				local webhookStats = type(scriptStateEQ.Stats) == "table" and scriptStateEQ.Stats or {}
 				table.insert(scriptStateAEO,
 					"<:egg:1377264232915013673> Egg: **" .. webhookSourceName .. "**")
+				-- How many of that egg this account has opened (the game's EggsOpened counter).
+				if webhookSourceIsEgg then
+					local playerData = profileStore:IsReady() and profileStore:Get() or nil
+					local opened = type(playerData) == "table" and type(playerData.EggsOpened) == "table"
+						and tonumber(playerData.EggsOpened[webhookSourceName]) or nil
+					if opened then
+						table.insert(scriptStateAEO, "\240\159\165\154 Eggs Hatched: **" .. runShrineDonation(math.floor(opened)) .. "**")
+					end
+				end
 				if webhookSourceIsEgg then
 					table.insert(scriptStateAEO,
 						"<:four_leaf_clover:1462133363182796810> Chance: **"
