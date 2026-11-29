@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.11.29.4"
+activeStates.BGSI_Lite_ScriptVersion = "2026.11.29.5"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,13 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.11.29.5",
+		releasedAt = "November 29, 2026",
+		notes = {
+			{ title = "Pick Christmas shop items", description = "Choose which Candycane Shop and Christmas Giftshop items to buy; empty buys everything.", icon = "gift" },
+		},
+	},
 	{
 		version = "2026.11.29.4",
 		releasedAt = "November 29, 2026",
@@ -13471,8 +13478,41 @@ do
 	addToggle("AutoXmasChest", "autoXmasChest", "Auto Christmas Chest", "Opens the Peppermint Chest whenever its cooldown is up.")
 	addToggle("AutoXmasUpgrades", "autoXmasUpgrades", "Auto Christmas Upgrades", "Buys Luck, Secret Luck and Infinity Luck upgrades with Gifts.")
 	christmasTab:AddSection("Christmas Shops")
-	addToggle("AutoXmasCandyShop", "autoXmasCandyShop", "Auto Buy Candycane Shop", "Buys everything affordable in the Candycane Shop.")
-	addToggle("AutoXmasGiftShop", "autoXmasGiftShop", "Auto Buy Christmas Giftshop", "Buys everything affordable in the Christmas Giftshop.")
+	addToggle("AutoXmasCandyShop", "autoXmasCandyShop", "Auto Buy Candycane Shop", "Buys what's picked below (everything if nothing is picked).")
+	local shopPickers = {}
+	local function addShopPicker(id, key, shopName, title)
+		if type(Config[key]) ~= "table" then Config[key] = {} end
+		shopPickers[shopName] = christmasTab:AddDropdown(id, {
+			Title = title, Description = "Leave empty to buy everything this shop sells.",
+			Values = #Config[key] > 0 and Config[key] or { "(loading items)" }, Default = Config[key], Multi = true, Search = true,
+			Callback = function(selected)
+				local chosen = {}
+				for k, v in pairs(type(selected) == "table" and selected or {}) do
+					local name = type(k) == "number" and v or (v == true and k) or nil
+					if type(name) == "string" and name:sub(1, 1) ~= "(" then table.insert(chosen, name) end
+				end
+				table.sort(chosen)
+				Config[key] = chosen
+				saveConfig()
+			end,
+		})
+	end
+	addShopPicker("XmasCandyShopItems", "xmasCandyShopItems", "xmas26-shop", "Candycane Shop Items")
+	addToggle("AutoXmasGiftShop", "autoXmasGiftShop", "Auto Buy Christmas Giftshop", "Buys what's picked below (everything if nothing is picked).")
+	addShopPicker("XmasGiftShopItems", "xmasGiftShopItems", "xmasgift-shop", "Christmas Giftshop Items")
+	task.spawn(function()
+		for _ = 1, 60 do
+			local api = activeStates.BGSI_Lite_ShopApi
+			if api and api.itemNames then
+				for shopName, picker in pairs(shopPickers) do
+					local names = api.itemNames(shopName)
+					if #names > 0 then pcall(fireRemoteEventRepeatedly, picker, names) end
+				end
+				return
+			end
+			task.wait(1)
+		end
+	end)
 	local christmasStatus = christmasTab:AddParagraph({ Title = "Christmas Status", Content = "Turn on a feature above." })
 	-- Halloween ended: its automation stays off.
 	Config.autoTrickOrTreat = false
@@ -13639,14 +13679,19 @@ do
 		return nil
 	end
 	local lastXmasBuy = {}
+	local pickedKeys = { ["xmas26-shop"] = "xmasCandyShopItems", ["xmasgift-shop"] = "xmasGiftShopItems" }
 	local function runShop(shopName, label)
+		local picked = {}
+		for _, name in ipairs(type(Config[pickedKeys[shopName]]) == "table" and Config[pickedKeys[shopName]] or {}) do picked[name] = true end
+		local everything = next(picked) == nil
 		local playerData = profileStore:IsReady() and profileStore:Get() or nil
 		local api = shopApi()
 		if type(playerData) ~= "table" or not api.getLiveShopSlots then return nil end
 		local bought = 0
 		for _, slot in ipairs(api.getLiveShopSlots(shopName, playerData)) do
 			local key = shopName .. "|" .. tostring(slot.Slot)
-			if api.shopSlotAffordable(playerData, slot) and os.clock() >= (lastXmasBuy[key] or 0) then
+			if (everything or (slot.Name and picked[slot.Name])) and api.shopSlotAffordable(playerData, slot)
+				and os.clock() >= (lastXmasBuy[key] or 0) then
 				if api.buyShopSlot(shopName, slot.Slot, true) then bought += 1 else lastXmasBuy[key] = os.clock() + 30 end
 			end
 		end
@@ -18286,6 +18331,18 @@ do
 	activeStates.BGSI_Lite_ShopApi = {
 		getLiveShopSlots = getLiveShopSlots, shopSlotAffordable = shopSlotAffordable, buyShopSlot = buyShopSlot,
 		claimShopVisit = claimShopVisit, closeShopWindow = closeShopWindow,
+		itemNames = function(shopName)
+			local names = {}
+			local shopData = getShopData()[shopName]
+			if type(shopData) == "table" then
+				eachShopSlot(shopName, shopData, function(_, _, item)
+					local name = getShopItemName(item)
+					if name and not table.find(names, name) then table.insert(names, name) end
+				end)
+			end
+			table.sort(names)
+			return names
+		end,
 	}
 	gameTab:AddSection("Mystery Boxes")
 	local function getGiftNames()
