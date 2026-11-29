@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.11.29.5"
+activeStates.BGSI_Lite_ScriptVersion = "2026.11.29.6"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,13 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.11.29.6",
+		releasedAt = "November 29, 2026",
+		notes = {
+			{ title = "Christmas settings from the dashboard", description = "Christmas toggles, shop item picks and Auto Refill Currency now apply when changed on the dashboard.", icon = "gift" },
+		},
+	},
 	{
 		version = "2026.11.29.5",
 		releasedAt = "November 29, 2026",
@@ -13690,7 +13697,9 @@ do
 		local bought = 0
 		for _, slot in ipairs(api.getLiveShopSlots(shopName, playerData)) do
 			local key = shopName .. "|" .. tostring(slot.Slot)
-			if (everything or (slot.Name and picked[slot.Name])) and api.shopSlotAffordable(playerData, slot)
+			local product = type(slot.Item) == "table" and slot.Item.Product or nil
+			if (everything or (slot.Name and picked[slot.Name]) or (type(product) == "table" and picked[product.Name]))
+				and api.shopSlotAffordable(playerData, slot)
 				and os.clock() >= (lastXmasBuy[key] or 0) then
 				if api.buyShopSlot(shopName, slot.Slot, true) then bought += 1 else lastXmasBuy[key] = os.clock() + 30 end
 			end
@@ -19210,6 +19219,9 @@ do
 			"selectedFragments",
 			"selectedShops",
 			"selectedShopItems",
+			"autoXmasGifts", "autoXmasPresentRain", "autoXmasChest", "autoXmasUpgrades",
+			"autoXmasCandyShop", "autoXmasGiftShop", "xmasCandyShopItems", "xmasGiftShopItems",
+			"autoCurrencyRefill",
 			"shopInterval",
 			"autoBuyShops",
 			"autoShopFreeReroll",
@@ -20325,6 +20337,17 @@ do
 							end
 							if type(item) == "table" and item.Product then
 								addShopItem(item.Product, depth + 1)
+							end
+						end
+						for optionKey, shopName in pairs({ xmasCandyShopItems = "xmas26-shop", xmasGiftShopItems = "xmasgift-shop" }) do
+							local shop = shops[shopName]
+							for _, listName in ipairs({ "PermanentItems", "RandomItems" }) do
+								for _, entry in pairs(type(shop) == "table" and type(shop[listName]) == "table" and shop[listName] or {}) do
+									local product = type(entry) == "table" and (entry.Product or (type(entry.Item) == "table" and entry.Item.Product)) or nil
+									if type(product) == "table" and type(product.Name) == "string" then
+										addConfigOption(optionKey, product.Name, getItemText("GetName", product, product.Name), product, product)
+									end
+								end
 							end
 						end
 						for shopName, shop in pairs(shops) do
@@ -21494,7 +21517,7 @@ do
 													if
 														dashboardConfigKeySet[configKey]
 														and configKey ~= "safeMode"
-														and type(configValue) == type(defaultConfig[configKey])
+														and type(configValue) == type(defaultConfig[configKey] == nil and Config[configKey] or defaultConfig[configKey])
 													then
 														if
 															Config.safeMode == true
