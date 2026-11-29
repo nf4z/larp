@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.11.29.6"
+activeStates.BGSI_Lite_ScriptVersion = "2026.11.29.7"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,13 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.11.29.7",
+		releasedAt = "November 29, 2026",
+		notes = {
+			{ title = "Lighter dashboard updates", description = "Pet inventories sync every 5 minutes (sooner after a dashboard action) to keep the site fast.", icon = "server" },
+		},
+	},
 	{
 		version = "2026.11.29.6",
 		releasedAt = "November 29, 2026",
@@ -20799,7 +20806,7 @@ do
 							local currentInventory
 							local inventorySignature
 							local includeInventory = false
-							if dashboardInventoryEnabled and tick() - lastInventorySync >= 120
+							if dashboardInventoryEnabled and tick() - lastInventorySync >= 300
 							then
 								currentInventory = activeStates.BGSI_Lite_SafeDashboardBuild(buildDashboardInventory)
 								if currentInventory then

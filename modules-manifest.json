@@ -1,14 +1,14 @@
 {
-  "version": "2026.11.29.6",
+  "version": "2026.11.29.7",
   "modules": {
     "core": {
-      "path": "modules/core/1f4d31bdcc7cd56d18ba.lua",
+      "path": "modules/core/e40e73d3869da59dd615.lua",
       "bytes": 493494,
       "blocks": 21
     },
     "changelog": {
-      "path": "modules/changelog/91015b498e9871f94f4a.lua",
-      "bytes": 87521,
+      "path": "modules/changelog/9c9bf5b6218ed152a89f.lua",
+      "bytes": 87781,
       "blocks": 1
     },
     "main": {
@@ -62,7 +62,7 @@
       "blocks": 2
     },
     "game": {
-      "path": "modules/game/031dbd5fa29212631b4e.lua",
+      "path": "modules/game/bb356c54b9a9d09a6e47.lua",
       "bytes": 248046,
       "blocks": 2
     },
