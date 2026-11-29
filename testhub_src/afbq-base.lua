@@ -375,6 +375,79 @@ local HttpService = game:GetService("HttpService")
 local MarketplaceService = game:GetService("MarketplaceService")
 local player = Players.LocalPlayer
 
+-- Automatically activate the game's intro/loading-screen continue button.
+local introSettings = getgenv().HubSettings.intro
+if type(introSettings) ~= "table" then
+    introSettings = {enabled = true}
+    getgenv().HubSettings.intro = introSettings
+elseif introSettings.enabled == nil then
+    introSettings.enabled = true
+end
+local function activateIntroButton(button)
+    if not button or not button:IsA("GuiButton") or not button.Visible then return false end
+    if type(firesignal) == "function" then
+        local fired = pcall(function() firesignal(button.Activated) end)
+        if fired then return true end
+    end
+    local activated = pcall(function()
+        button:SetAttribute("ButtonActivated", true)
+        task.wait()
+        button:SetAttribute("Pressed", true)
+        task.wait()
+        button:SetAttribute("Pressed", false)
+        task.wait()
+        button:SetAttribute("ButtonActivated", false)
+    end)
+    if activated then return true end
+    return pcall(function() button:Activate() end)
+end
+local function skipIntro()
+    local playerGui = player and player:FindFirstChild("PlayerGui")
+    local intro = playerGui and playerGui:FindFirstChild("Intro")
+    if not intro or not intro.Enabled then return false end
+    local play = intro:FindFirstChild("Play")
+    if play and play.Visible then
+        return activateIntroButton(play:FindFirstChild("Button"))
+    end
+    local graphics = intro:FindFirstChild("Graphics")
+    local content = graphics and graphics:FindFirstChild("Content")
+    local low = content and content:FindFirstChild("Low")
+    local action = low and low:FindFirstChild("Action")
+    if graphics and graphics.Visible then
+        return activateIntroButton(action and action:FindFirstChild("Button"))
+    end
+    return false
+end
+local introWorkerRunning = false
+local function startIntroSkip()
+    if introWorkerRunning or not introSettings.enabled then return end
+    introWorkerRunning = true
+    task.spawn(function()
+        local deadline, introFound = tick() + 180, false
+        repeat
+            if not runtime.Active or not introSettings.enabled then break end
+            local playerGui = player and player:FindFirstChild("PlayerGui")
+            local intro = playerGui and playerGui:FindFirstChild("Intro")
+            if intro then introFound = true elseif introFound then break end
+            pcall(skipIntro)
+            task.wait(0.1)
+        until tick() >= deadline
+        introWorkerRunning = false
+    end)
+end
+InfoTab:Toggle({
+    Title = "Skip Intro",
+    Desc = "Automatically press the game's intro or loading-screen continue button.",
+    Value = introSettings.enabled ~= false,
+    Callback = function(enabled)
+        introSettings.enabled = enabled == true
+        getgenv().HubSettings.intro = introSettings
+        saveHubSettings()
+        if introSettings.enabled then startIntroSkip() end
+    end,
+})
+startIntroSkip()
+
 local request = http_request or request or (syn and syn.request)
 
 -- ======================================
