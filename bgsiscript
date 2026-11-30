@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 36 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 37 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 36 then
+if prior and prior.Starting and prior.Revision == 37 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 36, ScriptVersion = "v119", State = private}
+local runtime = {Starting = true, Revision = 37, ScriptVersion = "v120", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -9211,36 +9211,112 @@ local function isSecretOnly(enchantId)
     return data and data.IsSecretOnly
 end
 
+-- ======================================
+-- CRYSTAL SAFETY
+-- A Shadow Crystal is only spent when it can actually produce the target, and every
+-- spend is checked: if the crystal count drops but the pet's enchants don't change,
+-- enchanting stops for good until it's turned back on.
+-- ======================================
+local enchantStopReason = nil
+local function shadowCrystalCount()
+    local data = LocalData:Get()
+    return data and data.Powerups and tonumber(data.Powerups["Shadow Crystal"]) or 0
+end
+local function enchantSignature(pet)
+    local parts = {}
+    for index, enchant in ipairs(pet and pet.Enchants or {}) do
+        parts[index] = tostring(enchant.Id) .. ":" .. tostring(enchant.Level)
+    end
+    return table.concat(parts, "|")
+end
+-- The game's own list of enchants this pet can roll (it checks rarity, Super and the
+-- Special mastery). Nil if it can't be read, in which case the slot rules still apply.
+local function canPetRoll(pet, enchantId)
+    if not (enchantUtilOk and type(EnchantUtil) == "table" and EnchantUtil.GetPossibleEnchants) then return nil end
+    local ok, pool = pcall(EnchantUtil.GetPossibleEnchants, EnchantUtil, LocalData:Get(), pet.Name, pet.Super == true)
+    if not ok or type(pool) ~= "table" then return nil end
+    for _, id in ipairs(pool) do
+        if id == enchantId then return true end
+    end
+    return false
+end
+local function stopEnchantingFor(reason)
+    enchantStopReason = reason
+    enchantRunning = false
+    warn("[Enchant] Stopped: " .. reason)
+    pcall(function()
+        getgenv().ActivityStatus.current = "Enchanting stopped: " .. reason
+        getgenv().ActivityStatus.trigger = true
+    end)
+end
+
 local function enchantSingleSlot(petId, targetSlot, targetEnchantId)
     local targetIsSecret = isSecretOnly(targetEnchantId)
-    
+    local noChange = 0
+
     while enchantRunning do
         local pet = findPetById(petId)
         if not pet then return false end
-        
+
         local slots = maxEnchantSlots(pet)
-        -- A slot this pet doesn't have can never get the enchant: stop instead of rerolling.
+        -- A slot this pet doesn't have can never get the enchant.
         if targetSlot > slots then return false end
 
-        local currentEnchant = (pet.Enchants or {})[targetSlot]
-        if enchantMatches(currentEnchant, targetSlot) then
+        local enchants = pet.Enchants or {}
+        if enchantMatches(enchants[targetSlot], targetSlot) then
             return true
         end
 
+        -- The same enchant can't sit in both slots, so this slot could never get it.
         local otherSlot = (targetSlot == 1) and 2 or 1
-        local otherEnchant = slots >= 2 and (pet.Enchants or {})[otherSlot] or nil
+        local otherEnchant = slots >= 2 and enchants[otherSlot] or nil
         if otherEnchant and otherEnchant.Id == targetEnchantId then
             return false
         end
 
+        -- The game says this pet can't roll it (rarity, Super or missing Special mastery).
+        if canPetRoll(pet, targetEnchantId) == false then
+            warn(("[Enchant] %s can't roll %s; skipped"):format(tostring(pet.Name), tostring(ENCHANT_DISPLAY[targetEnchantId] or targetEnchantId)))
+            return false
+        end
+
+        local before = enchantSignature(pet)
+        local crystalsBefore = shadowCrystalCount()
         if targetIsSecret then
+            if crystalsBefore < 1 then
+                stopEnchantingFor("out of Shadow Crystals")
+                return false
+            end
             -- The second argument is the slot kept while the rest reroll; a 1-slot pet has
             -- nothing to keep.
             RemoteEvent:FireServer("UseShadowCrystal", petId, slots >= 2 and otherSlot or nil)
         else
             RemoteEvent:FireServer("RerollEnchant", petId, targetSlot)
         end
-        task.wait(COOLDOWN)
+
+        -- Wait for this roll to land before deciding anything, so a second crystal is
+        -- never fired at a pet that already got its enchant.
+        local deadline = os.clock() + 4
+        local changed = false
+        repeat
+            task.wait(0.15)
+            changed = enchantSignature(findPetById(petId)) ~= before
+        until changed or os.clock() >= deadline or not enchantRunning
+
+        if changed then
+            noChange = 0
+        else
+            noChange += 1
+            if targetIsSecret and shadowCrystalCount() < crystalsBefore then
+                stopEnchantingFor("a Shadow Crystal was used but the enchants didn't change")
+                return false
+            end
+            if noChange >= 3 then
+                warn(("[Enchant] The game isn't rerolling %s; skipped"):format(tostring(pet.Name)))
+                return false
+            end
+        end
+        task.wait(math.max(COOLDOWN, 0.3))
     end
     return false
 end
@@ -9299,7 +9375,7 @@ local function startMonitor()
     while monitorRunning do
         task.wait(10)
         
-        if enchantRunning then
+        if enchantRunning and not enchantStopReason then
             local missing = checkEnchantStatus()
             if missing.slot1 > 0 or missing.slot2 > 0 then
                 reEnchantMissingSlots(missing)
@@ -9313,6 +9389,7 @@ end
 -- ======================================
 local function startEnchant()
     if enchantRunning then return end
+    enchantStopReason = nil
     enchantRunning = true
     monitorRunning = true
     
