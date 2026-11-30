@@ -1,14 +1,14 @@
 {
-  "version": "2026.11.30.2",
+  "version": "2026.11.30.3",
   "modules": {
     "core": {
-      "path": "modules/core/a83e9c39c7d1de697652.lua",
+      "path": "modules/core/352bbbe24cff4e4c890a.lua",
       "bytes": 493617,
       "blocks": 22
     },
     "changelog": {
-      "path": "modules/changelog/83c5f2d4ff0962555344.lua",
-      "bytes": 88242,
+      "path": "modules/changelog/27dd472f0bb076c6f2c6.lua",
+      "bytes": 88472,
       "blocks": 1
     },
     "main": {
@@ -32,8 +32,8 @@
       "blocks": 3
     },
     "halloween": {
-      "path": "modules/halloween/30c19c731d47689ce84f.lua",
-      "bytes": 15740,
+      "path": "modules/halloween/2d8688a907f69f61b2df.lua",
+      "bytes": 16892,
       "blocks": 2
     },
     "comp": {
@@ -62,8 +62,8 @@
       "blocks": 2
     },
     "game": {
-      "path": "modules/game/ca546e6a05e76309ac5f.lua",
-      "bytes": 248800,
+      "path": "modules/game/93b95303408d6a9b328b.lua",
+      "bytes": 248855,
       "blocks": 3
     },
     "enchant": {

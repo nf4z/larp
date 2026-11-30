@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.11.30.2"
+activeStates.BGSI_Lite_ScriptVersion = "2026.11.30.3"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,13 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.11.30.3",
+		releasedAt = "November 30, 2026",
+		notes = {
+			{ title = "Christmas on the dashboard", description = "Houses visited, house rate and Giant Sacks now show on the site.", icon = "gift" },
+		},
+	},
 	{
 		version = "2026.11.30.2",
 		releasedAt = "November 30, 2026",
@@ -13561,6 +13568,22 @@ do
 		if isfile and isfile(houseFile) then housesVisited = tonumber(readfile(houseFile)) or 0 end
 	end)
 	activeStates.BGSI_Lite_XmasHousesVisited = housesVisited
+	-- For the dashboard's Christmas tab: totals, this session's house rate and sacks.
+	local sessionStart, sessionHouses, lastHouseAt, lastSackAt = os.time(), 0, 0, 0
+	local function updateXmasStatus(sackCount)
+		local data = profileStore:IsReady() and profileStore:Get() or nil
+		local status = activeStates.BGSI_Lite_XmasStatus or {}
+		status.farming = Config.autoXmasGifts == true
+		status.houses = housesVisited
+		status.sessionHouses = sessionHouses
+		status.sessionSeconds = os.time() - sessionStart
+		status.lastHouseAt = lastHouseAt
+		status.lastSackAt = lastSackAt
+		if sackCount then status.sacks = sackCount end
+		status.gifts = type(data) == "table" and tonumber(data.Gifts) or nil
+		status.candycanes = type(data) == "table" and tonumber(data.Candycanes) or nil
+		activeStates.BGSI_Lite_XmasStatus = status
+	end
 	-- Giant Sack o' Angel comes only from cabins: remember the copies already owned and
 	-- send a webhook for each new one that shows up after a house visit.
 	local SACK_NAME = "Giant Sack o' Angel"
@@ -13575,6 +13598,14 @@ do
 	end
 	local function checkSacks()
 		local current = sackPets()
+		local count = 0
+		for _, pet in pairs(current) do count += math.max(1, tonumber(pet.Amount) or 1) end
+		if knownSacks then
+			for id in pairs(current) do
+				if not knownSacks[id] then lastSackAt = os.time() end
+			end
+		end
+		updateXmasStatus(count)
 		if knownSacks then
 			for id, pet in pairs(current) do
 				if not knownSacks[id] and type(activeStates.BGSI_Lite_SendFoundPetWebhook) == "function" then
@@ -13590,6 +13621,8 @@ do
 		if action == "GiveGiftsResult" and name ~= nil then
 			giftReadyAt[tostring(name)] = tonumber(ready) or (getCurrentTimestamp() + 60)
 			housesVisited += 1
+			sessionHouses += 1
+			lastHouseAt = os.time()
 			activeStates.BGSI_Lite_XmasHousesVisited = housesVisited
 			pcall(writefile, houseFile, tostring(housesVisited))
 			task.delay(2.5, function() pcall(checkSacks) end)
@@ -13790,6 +13823,7 @@ do
 		while isCurrentRun() do
 			task.wait(2)
 			pcall(syncHouseFocus)
+			pcall(updateXmasStatus)
 			if Config.safeMode == true then
 				setStatus("Safe Mode is on, so Christmas automation is paused.")
 				continue
@@ -20969,6 +21003,7 @@ do
 									activeStates.BGSI_Lite_BuildFourXEggSnapshot,
 									nil
 								),
+								christmas = activeStates.BGSI_Lite_XmasStatus,
 								-- Where the hatch schedule is, for the dashboard's Schedule page.
 								hatchSchedule = (function()
 									local status = activeStates.BGSI_Lite_HatchScheduleStatus
