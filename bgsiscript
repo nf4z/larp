@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 34 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 35 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 34 then
+if prior and prior.Starting and prior.Revision == 35 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 34, ScriptVersion = "v117", State = private}
+local runtime = {Starting = true, Revision = 35, ScriptVersion = "v118", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -2297,90 +2297,6 @@ InfoTab:Button({
             setclipboard("https://discord.gg/")
         end)
         print("[Info] Discord invite copied!")
-    end,
-})
-
--- ======================================
--- SUGGESTION
--- ======================================
-InfoTab:Section({ Title = "Suggestion" })
-
-InfoTab:Paragraph({
-    Title = "Send your suggestion directly to us!",
-    Desc = "We read every single message.",
-})
-
-InfoTab:Input({
-    Title = "Your Suggestion",
-    Value = "",
-    Placeholder = "Type your suggestion here...",
-    Callback = function(v)
-        getgenv()._suggestionText = v
-    end,
-})
-
-InfoTab:Button({
-    Title = "Send Suggestion",
-    Desc = "Sends your suggestion to the team",
-    Callback = function()
-        local message = getgenv()._suggestionText
-        
-        if not message or message == "" then
-            print("[Info] Please type a suggestion first!")
-            return
-        end
-        
-        local webhookURL = ""
-        
-        if not request then
-            print("[Info] Cannot send right now!")
-            return
-        end
-        
-        pcall(function()
-            request({
-                Url = webhookURL,
-                Method = "POST",
-                Headers = {["Content-Type"] = "application/json"},
-                Body = HttpService:JSONEncode({
-                    embeds = {{
-                        title = "💡 New Suggestion!",
-                        description = message,
-                        color = 0x8B00FF,
-                        fields = {{
-                            name = "From",
-                            value = player.Name,
-                            inline = true
-                        }, {
-                            name = "Game",
-                            value = MarketplaceService:GetProductInfo(game.PlaceId).Name,
-                            inline = true
-                        }},
-                        footer = {text = "@qtrzip Suggestion * " .. os.date("%Y-%m-%d %H:%M:%S")}
-                    }}
-                })
-            })
-            print("[Info] ✅ Suggestion sent! Thank you!")
-            getgenv()._suggestionText = ""
-        end)
-    end,
-})
-
--- ======================================
--- DONATION
--- ======================================
-InfoTab:Section({ Title = "Donation" })
-
-InfoTab:Paragraph({
-    Title = "Support @qtrzip development!",
-    Desc = "Donation links coming soon!",
-})
-
-InfoTab:Button({
-    Title = "Copy Donation Link",
-    Desc = "Coming soon",
-    Callback = function()
-        print("[Info] Donation link coming soon!")
     end,
 })
 
@@ -9275,6 +9191,15 @@ local function getEquippedPets()
     return pets
 end
 
+local enchantUtilOk, EnchantUtil = pcall(require, ReplicatedStorage.Shared.Utils.EnchantUtil)
+local function maxEnchantSlots(pet)
+    if enchantUtilOk and type(EnchantUtil) == "table" and EnchantUtil.GetMaxEnchantSlots then
+        local ok, slots = pcall(EnchantUtil.GetMaxEnchantSlots, EnchantUtil, pet)
+        if ok and tonumber(slots) then return tonumber(slots) end
+    end
+    return pet.Shiny == true and 2 or 1
+end
+
 local function isSecretOnly(enchantId)
     local data = EnchantsData[enchantId]
     return data and data.IsSecretOnly
@@ -9287,20 +9212,25 @@ local function enchantSingleSlot(petId, targetSlot, targetEnchantId)
         local pet = findPetById(petId)
         if not pet then return false end
         
+        local slots = maxEnchantSlots(pet)
+        -- A slot this pet doesn't have can never get the enchant: stop instead of rerolling.
+        if targetSlot > slots then return false end
+
         local currentEnchant = (pet.Enchants or {})[targetSlot]
         if currentEnchant and currentEnchant.Id == targetEnchantId then
             return true
         end
-        
+
         local otherSlot = (targetSlot == 1) and 2 or 1
-        local otherEnchant = (pet.Enchants or {})[otherSlot]
+        local otherEnchant = slots >= 2 and (pet.Enchants or {})[otherSlot] or nil
         if otherEnchant and otherEnchant.Id == targetEnchantId then
             return false
         end
-        
+
         if targetIsSecret then
-            local lockSlot = (targetSlot == 1) and 2 or 1
-            RemoteEvent:FireServer("UseShadowCrystal", petId, lockSlot)
+            -- The second argument is the slot kept while the rest reroll; a 1-slot pet has
+            -- nothing to keep.
+            RemoteEvent:FireServer("UseShadowCrystal", petId, slots >= 2 and otherSlot or nil)
         else
             RemoteEvent:FireServer("RerollEnchant", petId, targetSlot)
         end
@@ -9322,7 +9252,7 @@ local function checkEnchantStatus()
         end
         
         local slot2Enchant = enchants[2]
-        if not (slot2Enchant and slot2Enchant.Id == TARGET_ENCHANTS[2].Id) then
+        if maxEnchantSlots(pet) >= 2 and not (slot2Enchant and slot2Enchant.Id == TARGET_ENCHANTS[2].Id) then
             missing.slot2 = missing.slot2 + 1
         end
     end
@@ -9351,7 +9281,7 @@ local function reEnchantMissingSlots(missing)
             if not enchantRunning then break end
             local enchants = pet.Enchants or {}
             local slot2Enchant = enchants[2]
-            if not (slot2Enchant and slot2Enchant.Id == TARGET_ENCHANTS[2].Id) then
+            if maxEnchantSlots(pet) >= 2 and not (slot2Enchant and slot2Enchant.Id == TARGET_ENCHANTS[2].Id) then
                 enchantSingleSlot(pet.Id, 2, TARGET_ENCHANTS[2].Id)
                 task.wait(0.5)
             end
@@ -9397,8 +9327,10 @@ local function startEnchant()
         if enchantRunning then
             for i, pet in ipairs(pets) do
                 if not enchantRunning then break end
-                enchantSingleSlot(pet.Id, 2, TARGET_ENCHANTS[2].Id)
-                if i < #pets then task.wait(0.5) end
+                if maxEnchantSlots(pet) >= 2 then
+                    enchantSingleSlot(pet.Id, 2, TARGET_ENCHANTS[2].Id)
+                    if i < #pets then task.wait(0.5) end
+                end
             end
         end
     end)
@@ -9423,7 +9355,7 @@ EnchantTab:Paragraph({
 
 EnchantTab:Paragraph({
     Title = "⚠️ Warning",
-    Desc = "Make sure to check your Pets Enchant. If Secret Hunter is in Slot 1 but some pets already have it on Slot 2, it will roll endlessly!",
+    Desc = "Slot 2 is only enchanted on Shiny pets (normal pets have one slot). If Secret Hunter is in Slot 1 but a pet already has it in Slot 2, that pet is skipped.",
 })
 
 EnchantTab:Dropdown({
