@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 35 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 36 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 35 then
+if prior and prior.Starting and prior.Revision == 36 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 35, ScriptVersion = "v118", State = private}
+local runtime = {Starting = true, Revision = 36, ScriptVersion = "v119", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -9200,6 +9200,12 @@ local function maxEnchantSlots(pet)
     return pet.Shiny == true and 2 or 1
 end
 
+local function enchantMatches(enchant, slot)
+    local target = TARGET_ENCHANTS[slot]
+    if not (enchant and target and enchant.Id == target.Id) then return false end
+    return not target.Level or (tonumber(enchant.Level) or 1) >= target.Level
+end
+
 local function isSecretOnly(enchantId)
     local data = EnchantsData[enchantId]
     return data and data.IsSecretOnly
@@ -9217,7 +9223,7 @@ local function enchantSingleSlot(petId, targetSlot, targetEnchantId)
         if targetSlot > slots then return false end
 
         local currentEnchant = (pet.Enchants or {})[targetSlot]
-        if currentEnchant and currentEnchant.Id == targetEnchantId then
+        if enchantMatches(currentEnchant, targetSlot) then
             return true
         end
 
@@ -9247,12 +9253,12 @@ local function checkEnchantStatus()
         local enchants = pet.Enchants or {}
         
         local slot1Enchant = enchants[1]
-        if not (slot1Enchant and slot1Enchant.Id == TARGET_ENCHANTS[1].Id) then
+        if not enchantMatches(slot1Enchant, 1) then
             missing.slot1 = missing.slot1 + 1
         end
         
         local slot2Enchant = enchants[2]
-        if maxEnchantSlots(pet) >= 2 and not (slot2Enchant and slot2Enchant.Id == TARGET_ENCHANTS[2].Id) then
+        if maxEnchantSlots(pet) >= 2 and not enchantMatches(slot2Enchant, 2) then
             missing.slot2 = missing.slot2 + 1
         end
     end
@@ -9269,7 +9275,7 @@ local function reEnchantMissingSlots(missing)
             if not enchantRunning then break end
             local enchants = pet.Enchants or {}
             local slot1Enchant = enchants[1]
-            if not (slot1Enchant and slot1Enchant.Id == TARGET_ENCHANTS[1].Id) then
+            if not enchantMatches(slot1Enchant, 1) then
                 enchantSingleSlot(pet.Id, 1, TARGET_ENCHANTS[1].Id)
                 task.wait(0.5)
             end
@@ -9281,7 +9287,7 @@ local function reEnchantMissingSlots(missing)
             if not enchantRunning then break end
             local enchants = pet.Enchants or {}
             local slot2Enchant = enchants[2]
-            if maxEnchantSlots(pet) >= 2 and not (slot2Enchant and slot2Enchant.Id == TARGET_ENCHANTS[2].Id) then
+            if maxEnchantSlots(pet) >= 2 and not enchantMatches(slot2Enchant, 2) then
                 enchantSingleSlot(pet.Id, 2, TARGET_ENCHANTS[2].Id)
                 task.wait(0.5)
             end
@@ -9364,6 +9370,7 @@ EnchantTab:Dropdown({
     Value = TARGET_ENCHANTS[1].Id,
     Callback = function(v)
         TARGET_ENCHANTS[1].Id = v
+        TARGET_ENCHANTS[1].Level = nil
         enchantSettings.slot1 = v
         getgenv().HubSettings.enchant = enchantSettings
         saveHubSettings()
@@ -9376,6 +9383,7 @@ EnchantTab:Dropdown({
     Value = TARGET_ENCHANTS[2].Id,
     Callback = function(v)
         TARGET_ENCHANTS[2].Id = v
+        TARGET_ENCHANTS[2].Level = nil
         enchantSettings.slot2 = v
         getgenv().HubSettings.enchant = enchantSettings
         saveHubSettings()
@@ -9405,22 +9413,37 @@ EnchantTab:Section({ Title = "Simple Enchant" })
 
 EnchantTab:Paragraph({
     Title = "Presets",
-    Desc = "If you use these, wait until it finishes enchanting and check your Shadow Crystal count.",
+    Desc = "Sets Slot 1 and Slot 2 and starts the enchanter. Slot 2 only applies to Shiny pets.",
 })
 
-local function RunEnchant(primary, secondary, item1, item2)
-    getgenv().Settings = {
-        Enchanting = {
-            Enabled = true,
-            PRIMARY_ENCHANTS = primary,
-            SECONDARY_ENCHANTS = secondary,
-            FIRST_SLOT_ITEM_TO_USE = item1,
-            SECOND_SLOT_ITEM_TO_USE = item2,
-            AUTO_SWITCH_TO_ORBS = true,
-            PRIORITIZE_PRIMARY = true
-        }
-    }
-    loadstring(game:HttpGet("https://raw.githubusercontent.com/issascripts/bgsi/refs/heads/main/coolestautoenchantintown.lua"))()
+-- Preset names like "Bubbler V" become { Id = "bubbler", Level = 5 }. The first name is
+-- Slot 1, the second is Slot 2 (only on Shiny pets, which are the only ones with two slots).
+local ROMAN_LEVELS = { I = 1, II = 2, III = 3, IV = 4, V = 5 }
+local function presetTarget(name)
+    local base, roman = tostring(name):match("^(.-)%s+([IV]+)$")
+    local level = roman and ROMAN_LEVELS[roman] or nil
+    local wanted = ((level and base) or tostring(name)):lower()
+    for _, id in ipairs(ALL_ENCHANTS) do
+        if tostring(ENCHANT_DISPLAY[id]):lower() == wanted or id == wanted:gsub("%s+", "-") then
+            return { Id = id, Level = level }
+        end
+    end
+    return nil
+end
+
+local function RunEnchant(primary)
+    local first, second = presetTarget(primary[1]), presetTarget(primary[2])
+    if not (first and second) then
+        warn("[Enchant] Preset enchant not found: " .. tostring(first and primary[2] or primary[1]))
+        return
+    end
+    stopEnchant()
+    TARGET_ENCHANTS[1].Id, TARGET_ENCHANTS[1].Level = first.Id, first.Level
+    TARGET_ENCHANTS[2].Id, TARGET_ENCHANTS[2].Level = second.Id, second.Level
+    enchantSettings.slot1, enchantSettings.slot2 = first.Id, second.Id
+    getgenv().HubSettings.enchant = enchantSettings
+    saveHubSettings()
+    startEnchant()
 end
 
 EnchantTab:Button({
