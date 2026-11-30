@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 41 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 42 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 41 then
+if prior and prior.Starting and prior.Revision == 42 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 41, ScriptVersion = "v124", State = private}
+local runtime = {Starting = true, Revision = 42, ScriptVersion = "v125", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -11515,17 +11515,23 @@ local function closeSeasonWindow()
     if seasonUI then runtime.Set(seasonUI, "Visible", false) end
     return true
 end
+local seasonCloseUntil, seasonCloseWatching = 0, false
 runtime.Connect(RE.OnClientEvent, function(action)
     if action ~= "SeasonItemsClaimed" then return end
     local wasOpen = seasonWindowOpen()
     if wasOpen then return end
-    -- The game waits for any hatch to finish before opening it, so watch for a while.
+    -- The game plays the hatch animations of any season eggs first and opens the window
+    -- only after they finish, so keep watching until then (up to 2 minutes). One watcher
+    -- at a time; a new claim just extends it.
+    seasonCloseUntil = os.clock() + 120
+    if seasonCloseWatching then return end
+    seasonCloseWatching = true
     task.spawn(function()
-        local deadline = os.clock() + 20
-        while os.clock() < deadline do
+        while os.clock() < seasonCloseUntil do
             task.wait(0.2)
-            if closeSeasonWindow() then return end
+            if closeSeasonWindow() then seasonCloseUntil = os.clock() + 3 end
         end
+        seasonCloseWatching = false
     end)
 end)
 
@@ -11560,28 +11566,22 @@ end
 
 local function sendSeasonPremiumWebhook(premiumPet)
     local webhookURL = settings.activity and settings.activity.webhookURL or ""
-    local discordID = settings.activity and settings.activity.userId or ""
     
     if webhookURL == "" then return end
     if not request then return end
     
-    discordID = tostring(discordID):gsub("%s+", "")
     
     local rarityText = premiumPet.rarity
     if premiumPet.xl then rarityText = rarityText .. " XL" end
     
-    local pingMsg = ""
-    if discordID ~= "" then
-        pingMsg = "<@" .. discordID .. "> "
-    end
     
     local payload = {
-        content = pingMsg .. "STOP! Premium Season Pet Found!",
-        allowed_mentions = { parse = { "users" } },
+        content = "Premium Season Pet Found!",
+        allowed_mentions = { parse = {} },
         embeds = {
             {
                 title = "PREMIUM SEASON PET FOUND!",
-                description = "**Auto Claim has STOPPED!**\n\n**Pet:** " .. premiumPet.name .. "\n**Rarity:** " .. rarityText .. "\n**Tier:** " .. premiumPet.tier .. "\n\nBuy the Premium Pass before claiming to get this pet!",
+                description = "**Auto Claim is paused.**\n\n**Pet:** " .. premiumPet.name .. "\n**Rarity:** " .. rarityText .. "\n**Tier:** " .. premiumPet.tier .. "\n\nBuy the Premium Pass before claiming to get this pet!",
                 color = 0xFF0000,
                 footer = { text = "@qtrzip * " .. os.date("%Y-%m-%d %H:%M:%S") }
             }
