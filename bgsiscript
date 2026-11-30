@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 39 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 40 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 39 then
+if prior and prior.Starting and prior.Revision == 40 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 39, ScriptVersion = "v122", State = private}
+local runtime = {Starting = true, Revision = 40, ScriptVersion = "v123", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -11685,58 +11685,69 @@ local seasonStatusParagraph = QuestTab:Paragraph({
     Desc = "OFF",
 })
 
+-- Saved like the other toggles and started again on load (it used to reset to off on
+-- every reload, including each auto-update).
+local function setSeasonClaim(v)
+    if v and claimRunning and claimThread then return end -- already running
+    claimRunning = v
+    if v then
+        pcall(function()
+            seasonStatusParagraph:SetDesc("ON")
+        end)
+        
+        claimThread = task.spawn(function()
+            while claimRunning do
+                local playerGui = player:FindFirstChild("PlayerGui")
+                local screenGui = playerGui and playerGui:FindFirstChild("ScreenGui")
+                local seasonUI = screenGui and screenGui:FindFirstChild("Season")
+                if seasonUI and seasonUI.Visible then
+                    runtime.Set(seasonUI, "Visible", false)
+                    task.wait(1.5)
+                end
+                
+                local premiumPet = checkSeasonPremiumPet()
+                
+                if premiumPet then
+                    claimRunning = false
+                    
+                    local rarityText = premiumPet.rarity
+                    if premiumPet.xl then rarityText = rarityText .. " XL" end
+                    
+                    getgenv().ActivityStatus.current = "Season Premium Pet: " .. premiumPet.name .. " [" .. rarityText .. "]!"
+                    getgenv().ActivityStatus.trigger = true
+                    
+                    pcall(function()
+                        seasonStatusParagraph:SetTitle("STOPPED")
+                        seasonStatusParagraph:SetDesc(premiumPet.name .. " [" .. rarityText .. "] at Tier " .. premiumPet.tier)
+                    end)
+                    
+                    sendSeasonPremiumWebhook(premiumPet)
+                    break
+                end
+                
+                pcall(function() RE:FireServer("ClaimSeason") end)
+                task.wait(5)
+            end
+        end)
+    else
+        if claimThread then task.cancel(claimThread) end
+        pcall(function()
+            seasonStatusParagraph:SetTitle("Season Auto Claim")
+            seasonStatusParagraph:SetDesc("OFF")
+        end)
+    end
+end
+private.SetSeasonClaim = setSeasonClaim
+
 QuestTab:Toggle({
     Title = "Auto Claim Season Pass",
     Desc = "Claims season rewards automatically",
-    Value = claimRunning,
+    Value = questSettings.autoClaimSeason == true,
     Callback = function(v)
-        claimRunning = v
-        if v then
-            pcall(function()
-                seasonStatusParagraph:SetDesc("ON")
-            end)
-            
-            claimThread = task.spawn(function()
-                while claimRunning do
-                    local playerGui = player:FindFirstChild("PlayerGui")
-                    local screenGui = playerGui and playerGui:FindFirstChild("ScreenGui")
-                    local seasonUI = screenGui and screenGui:FindFirstChild("Season")
-                    if seasonUI and seasonUI.Visible then
-                        runtime.Set(seasonUI, "Visible", false)
-                        task.wait(1.5)
-                    end
-                    
-                    local premiumPet = checkSeasonPremiumPet()
-                    
-                    if premiumPet then
-                        claimRunning = false
-                        
-                        local rarityText = premiumPet.rarity
-                        if premiumPet.xl then rarityText = rarityText .. " XL" end
-                        
-                        getgenv().ActivityStatus.current = "Season Premium Pet: " .. premiumPet.name .. " [" .. rarityText .. "]!"
-                        getgenv().ActivityStatus.trigger = true
-                        
-                        pcall(function()
-                            seasonStatusParagraph:SetTitle("STOPPED")
-                            seasonStatusParagraph:SetDesc(premiumPet.name .. " [" .. rarityText .. "] at Tier " .. premiumPet.tier)
-                        end)
-                        
-                        sendSeasonPremiumWebhook(premiumPet)
-                        break
-                    end
-                    
-                    pcall(function() RE:FireServer("ClaimSeason") end)
-                    task.wait(5)
-                end
-            end)
-        else
-            if claimThread then task.cancel(claimThread) end
-            pcall(function()
-                seasonStatusParagraph:SetTitle("Season Auto Claim")
-                seasonStatusParagraph:SetDesc("OFF")
-            end)
-        end
+        questSettings.autoClaimSeason = v == true
+        getgenv().HubSettings.quest = questSettings
+        saveHubSettings()
+        setSeasonClaim(v == true)
     end,
 })
 
@@ -11827,7 +11838,11 @@ QuestTab:Toggle({
 -- ======================================
 task.spawn(function()
     task.wait(1.5)
-    
+
+    if questSettings.autoClaimSeason == true and not claimRunning then
+        setSeasonClaim(true)
+    end
+
     if questSettings.autoSeason then
         seasonRunning = true
         seasonThread = task.spawn(questLoop("challenge"))
