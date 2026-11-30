@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.11.30.4"
+activeStates.BGSI_Lite_ScriptVersion = "2026.11.30.5"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,13 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.11.30.5",
+		releasedAt = "November 30, 2026",
+		notes = {
+			{ title = "Reliable Giant Sack detection", description = "Counts stacked copies too, checks every 2 seconds and keeps a found total.", icon = "gift" },
+		},
+	},
 	{
 		version = "2026.11.30.4",
 		releasedAt = "November 30, 2026",
@@ -13586,71 +13593,102 @@ do
 	end
 
 	local giftReadyAt, giftSkipUntil = {}, {}
-	-- Houses visited, counted here (the game keeps no total) and saved per account.
+	-- Houses visited and Giant Sacks found, counted here (the game keeps neither) and saved
+	-- per account. The file used to hold just the house count; that still loads.
 	local houseFile = "LarpLiteXmasHouses_" .. tostring(LocalPlayer.UserId) .. ".txt"
-	local housesVisited = 0
+	local housesVisited, sacksFound, lastSackAt = 0, 0, 0
 	pcall(function()
-		if isfile and isfile(houseFile) then housesVisited = tonumber(readfile(houseFile)) or 0 end
+		if not (isfile and isfile(houseFile)) then return end
+		local text = readfile(houseFile)
+		local ok, saved = pcall(HttpService.JSONDecode, HttpService, text)
+		if ok and type(saved) == "table" then
+			housesVisited = tonumber(saved.houses) or 0
+			sacksFound = tonumber(saved.found) or 0
+			lastSackAt = tonumber(saved.lastSackAt) or 0
+		else
+			housesVisited = tonumber(text) or 0
+		end
 	end)
+	local function saveHouseFile()
+		pcall(writefile, houseFile, HttpService:JSONEncode({ houses = housesVisited, found = sacksFound, lastSackAt = lastSackAt }))
+	end
 	activeStates.BGSI_Lite_XmasHousesVisited = housesVisited
-	-- For the dashboard's Christmas tab: totals, this session's house rate and sacks.
-	local sessionStart, sessionHouses, lastHouseAt, lastSackAt = os.time(), 0, 0, 0
-	local function updateXmasStatus(sackCount)
+	-- For the dashboard's Christmas tab. The rate counts the last 30 minutes only: when
+	-- farming starts every ready cabin is visited at once, which made the rate look huge.
+	local sessionStart, sessionHouses, lastHouseAt = os.time(), 0, 0
+	local recentVisits = {}
+	local sackCount
+	local function updateXmasStatus()
 		local data = profileStore:IsReady() and profileStore:Get() or nil
+		local now = os.time()
+		while recentVisits[1] and now - recentVisits[1] > 1800 do table.remove(recentVisits, 1) end
+		local window = math.min(1800, now - sessionStart)
 		local status = activeStates.BGSI_Lite_XmasStatus or {}
 		status.farming = Config.autoXmasGifts == true
 		status.houses = housesVisited
 		status.sessionHouses = sessionHouses
-		status.sessionSeconds = os.time() - sessionStart
+		status.sessionSeconds = now - sessionStart
+		status.rate = window >= 600 and math.floor(#recentVisits / window * 36000 + 0.5) / 10 or nil
 		status.lastHouseAt = lastHouseAt
 		status.lastSackAt = lastSackAt
-		if sackCount then status.sacks = sackCount end
+		status.found = sacksFound
+		status.sacks = sackCount
 		status.gifts = type(data) == "table" and tonumber(data.Gifts) or nil
 		status.candycanes = type(data) == "table" and tonumber(data.Candycanes) or nil
 		activeStates.BGSI_Lite_XmasStatus = status
 	end
-	-- Giant Sack o' Angel comes only from cabins: remember the copies already owned and
-	-- send a webhook for each new one that shows up after a house visit.
+	-- Giant Sack o' Angel comes only from cabins. Copies can stack into one entry with an
+	-- Amount, so the owned total is summed by name and variant (not tracked by pet id),
+	-- checked every couple of seconds; any rise is a new find.
 	local SACK_NAME = "Giant Sack o' Angel"
-	local knownSacks
-	local function sackPets()
-		local data = profileStore:IsReady() and profileStore:Get() or nil
-		local found = {}
-		for _, pet in pairs(type(data) == "table" and type(data.Pets) == "table" and data.Pets or {}) do
-			if type(pet) == "table" and pet.Name == SACK_NAME and pet.Id then found[tostring(pet.Id)] = pet end
-		end
-		return found
-	end
+	local sackBaseline
 	local function checkSacks()
-		local current = sackPets()
-		local count = 0
-		for _, pet in pairs(current) do count += math.max(1, tonumber(pet.Amount) or 1) end
-		if knownSacks then
-			for id in pairs(current) do
-				if not knownSacks[id] then lastSackAt = os.time() end
+		local data = profileStore:IsReady() and profileStore:Get() or nil
+		if type(data) ~= "table" or type(data.Pets) ~= "table" then return end
+		local counts, sample, total = {}, {}, 0
+		for _, pet in pairs(data.Pets) do
+			if type(pet) == "table" and pet.Name == SACK_NAME then
+				local key = (pet.Shiny and "S" or "") .. (pet.Mythic and "M" or "") .. (pet.XL and "X" or "")
+				local amount = math.max(1, tonumber(pet.Amount) or 1)
+				counts[key] = (counts[key] or 0) + amount
+				sample[key] = pet
+				total += amount
 			end
 		end
-		updateXmasStatus(count)
-		if knownSacks then
-			for id, pet in pairs(current) do
-				if not knownSacks[id] and type(activeStates.BGSI_Lite_SendFoundPetWebhook) == "function" then
-					pcall(activeStates.BGSI_Lite_SendFoundPetWebhook, pet, "Christmas Cabins",
-						"\240\159\143\160 Houses Visited: **" .. tostring(housesVisited) .. "**")
+		sackCount = total
+		if sackBaseline then
+			for key, count in pairs(counts) do
+				local gained = count - (sackBaseline[key] or 0)
+				if gained > 0 then
+					sacksFound += gained
+					lastSackAt = os.time()
+					saveHouseFile()
+					print(("[larp] %s found %d %s (owns %d)"):format(LocalPlayer.Name, gained, SACK_NAME, count))
+					if type(activeStates.BGSI_Lite_SendFoundPetWebhook) == "function" then
+						task.spawn(pcall, activeStates.BGSI_Lite_SendFoundPetWebhook, sample[key], "Christmas Cabins",
+							"\240\159\143\160 Houses Visited: **" .. tostring(housesVisited) .. "**")
+					end
 				end
 			end
 		end
-		knownSacks = current
+		sackBaseline = counts
+		updateXmasStatus()
 	end
-	task.delay(5, function() pcall(checkSacks) end)
+	task.spawn(function()
+		while isCurrentRun() do
+			pcall(checkSacks)
+			task.wait(2)
+		end
+	end)
 	local giftConnection = remoteEvent.OnClientEvent:Connect(function(action, name, ready)
 		if action == "GiveGiftsResult" and name ~= nil then
 			giftReadyAt[tostring(name)] = tonumber(ready) or (getCurrentTimestamp() + 60)
 			housesVisited += 1
 			sessionHouses += 1
 			lastHouseAt = os.time()
+			table.insert(recentVisits, lastHouseAt)
 			activeStates.BGSI_Lite_XmasHousesVisited = housesVisited
-			pcall(writefile, houseFile, tostring(housesVisited))
-			task.delay(2.5, function() pcall(checkSacks) end)
+			saveHouseFile()
 		end
 	end)
 	local function holdAt(position)

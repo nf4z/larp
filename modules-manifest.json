@@ -1,14 +1,14 @@
 {
-  "version": "2026.11.30.4",
+  "version": "2026.11.30.5",
   "modules": {
     "core": {
-      "path": "modules/core/08c39854e8a8deccc3cf.lua",
+      "path": "modules/core/257bdacd5b6c72aaf87e.lua",
       "bytes": 493617,
       "blocks": 22
     },
     "changelog": {
-      "path": "modules/changelog/2aee7eca937b57d53bdf.lua",
-      "bytes": 88721,
+      "path": "modules/changelog/d6e3cc1660e953051456.lua",
+      "bytes": 88964,
       "blocks": 1
     },
     "main": {
@@ -32,8 +32,8 @@
       "blocks": 3
     },
     "halloween": {
-      "path": "modules/halloween/bc2062151f2b2a2dc602.lua",
-      "bytes": 17654,
+      "path": "modules/halloween/c18f3d14962f4cc9ceda.lua",
+      "bytes": 18900,
       "blocks": 2
     },
     "comp": {
