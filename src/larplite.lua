@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.11.30.3"
+activeStates.BGSI_Lite_ScriptVersion = "2026.11.30.4"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,13 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.11.30.4",
+		releasedAt = "November 30, 2026",
+		notes = {
+			{ title = "Settings survive reloads", description = "Christmas and currency refill settings from the dashboard no longer reset on reload.", icon = "check" },
+		},
+	},
 	{
 		version = "2026.11.30.3",
 		releasedAt = "November 30, 2026",
@@ -13499,9 +13506,27 @@ end
 do
 	local christmasTab = halloweenTab
 	local function shopApi() return activeStates.BGSI_Lite_ShopApi or {} end
+	local savedFile
+	-- Saved value of a setting that isn't in defaultConfig (those are dropped on load).
+	activeStates.BGSI_Lite_SavedConfigValue = function(key)
+		if savedFile == nil then
+			savedFile = false
+			pcall(function()
+				if isfile and isfile(configFile) then savedFile = HttpService:JSONDecode(readfile(configFile)) end
+			end)
+		end
+		return type(savedFile) == "table" and savedFile[key] or nil
+	end
+	local savedValue = activeStates.BGSI_Lite_SavedConfigValue
 	for key, value in pairs({ autoXmasGifts = false, autoXmasPresentRain = false, autoXmasChest = false,
 		autoXmasUpgrades = false, autoXmasCandyShop = false, autoXmasGiftShop = false }) do
-		if type(Config[key]) ~= "boolean" then Config[key] = value end
+		if type(Config[key]) ~= "boolean" then
+			local saved = savedValue(key)
+			Config[key] = type(saved) == "boolean" and saved or value
+		end
+	end
+	if type(Config.xmasFocusSaved) ~= "table" and type(savedValue("xmasFocusSaved")) == "table" then
+		Config.xmasFocusSaved = savedValue("xmasFocusSaved")
 	end
 	local function addToggle(id, key, title, description)
 		christmasTab:AddToggle(id, { Title = title, Description = description, Default = Config[key] == true,
@@ -13516,7 +13541,7 @@ do
 	addToggle("AutoXmasCandyShop", "autoXmasCandyShop", "Auto Buy Candycane Shop", "Buys what's picked below (everything if nothing is picked).")
 	local shopPickers = {}
 	local function addShopPicker(id, key, shopName, title)
-		if type(Config[key]) ~= "table" then Config[key] = {} end
+		if type(Config[key]) ~= "table" then Config[key] = type(savedValue(key)) == "table" and savedValue(key) or {} end
 		shopPickers[shopName] = christmasTab:AddDropdown(id, {
 			Title = title, Description = "Leave empty to buy everything this shop sells.",
 			Values = #Config[key] > 0 and Config[key] or { "(loading items)" }, Default = Config[key], Multi = true, Search = true,
@@ -18294,7 +18319,10 @@ do
 	-- that currency (the game's own sort: "EquipBestPets", key), farm that currency's pickups
 	-- until there is enough for a good while, then go back to the old team and egg.
 	do
-		if type(Config.autoCurrencyRefill) ~= "boolean" then Config.autoCurrencyRefill = false end
+		if type(Config.autoCurrencyRefill) ~= "boolean" then
+			local saved = activeStates.BGSI_Lite_SavedConfigValue and activeStates.BGSI_Lite_SavedConfigValue("autoCurrencyRefill")
+			Config.autoCurrencyRefill = saved == true
+		end
 		gameTab:AddToggle("AutoCurrencyRefill", {
 			Title = "Auto Refill Currency",
 			Description = "When the egg's currency runs out: switch to a team for that currency, Equip Best for it, farm it, then go back to hatching.",
