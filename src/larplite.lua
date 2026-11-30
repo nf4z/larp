@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.11.30.1"
+activeStates.BGSI_Lite_ScriptVersion = "2026.11.30.2"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,13 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.11.30.2",
+		releasedAt = "November 30, 2026",
+		notes = {
+			{ title = "Christmas cabins", description = "Giant Sack o' Angel webhooks; house farming pauses hatching until it's off.", icon = "gift" },
+		},
+	},
 	{
 		version = "2026.11.30.1",
 		releasedAt = "November 30, 2026",
@@ -13494,7 +13501,7 @@ do
 			Callback = function(enabled) Config[key] = enabled == true; saveConfig() end })
 	end
 	christmasTab:AddSection("Christmas Event")
-	addToggle("AutoXmasGifts", "autoXmasGifts", "Auto House Gifts", "Visits every cabin and gives gifts the moment each one is ready.")
+	addToggle("AutoXmasGifts", "autoXmasGifts", "Auto House Gifts", "Visits every cabin the moment it's ready. Pauses hatching and other automation while on, and turns them back on after.")
 	addToggle("AutoXmasPresentRain", "autoXmasPresentRain", "Auto Collect Present Rain", "Grabs every falling giftbox during present rain.")
 	addToggle("AutoXmasChest", "autoXmasChest", "Auto Christmas Chest", "Opens the Peppermint Chest whenever its cooldown is up.")
 	addToggle("AutoXmasUpgrades", "autoXmasUpgrades", "Auto Christmas Upgrades", "Buys Luck, Secret Luck and Infinity Luck upgrades with Gifts.")
@@ -13547,9 +13554,45 @@ do
 	end
 
 	local giftReadyAt, giftSkipUntil = {}, {}
+	-- Houses visited, counted here (the game keeps no total) and saved per account.
+	local houseFile = "LarpLiteXmasHouses_" .. tostring(LocalPlayer.UserId) .. ".txt"
+	local housesVisited = 0
+	pcall(function()
+		if isfile and isfile(houseFile) then housesVisited = tonumber(readfile(houseFile)) or 0 end
+	end)
+	activeStates.BGSI_Lite_XmasHousesVisited = housesVisited
+	-- Giant Sack o' Angel comes only from cabins: remember the copies already owned and
+	-- send a webhook for each new one that shows up after a house visit.
+	local SACK_NAME = "Giant Sack o' Angel"
+	local knownSacks
+	local function sackPets()
+		local data = profileStore:IsReady() and profileStore:Get() or nil
+		local found = {}
+		for _, pet in pairs(type(data) == "table" and type(data.Pets) == "table" and data.Pets or {}) do
+			if type(pet) == "table" and pet.Name == SACK_NAME and pet.Id then found[tostring(pet.Id)] = pet end
+		end
+		return found
+	end
+	local function checkSacks()
+		local current = sackPets()
+		if knownSacks then
+			for id, pet in pairs(current) do
+				if not knownSacks[id] and type(activeStates.BGSI_Lite_SendFoundPetWebhook) == "function" then
+					pcall(activeStates.BGSI_Lite_SendFoundPetWebhook, pet, "Christmas Cabins",
+						"\240\159\143\160 Houses Visited: **" .. tostring(housesVisited) .. "**")
+				end
+			end
+		end
+		knownSacks = current
+	end
+	task.delay(5, function() pcall(checkSacks) end)
 	local giftConnection = remoteEvent.OnClientEvent:Connect(function(action, name, ready)
 		if action == "GiveGiftsResult" and name ~= nil then
 			giftReadyAt[tostring(name)] = tonumber(ready) or (getCurrentTimestamp() + 60)
+			housesVisited += 1
+			activeStates.BGSI_Lite_XmasHousesVisited = housesVisited
+			pcall(writefile, houseFile, tostring(housesVisited))
+			task.delay(2.5, function() pcall(checkSacks) end)
 		end
 	end)
 	local function holdAt(position)
@@ -13722,8 +13765,31 @@ do
 		return bought > 0 and ("Bought " .. bought .. " item(s) in the " .. label .. ".") or nil
 	end
 	task.spawn(function()
+		-- House farming takes over the account: hatching and other automation that moves the
+		-- player is switched off while it runs and switched back on when it is turned off.
+		-- What was on is saved in the config, so a restart still restores it.
+		local FOCUS_KEYS = { "autoHatch", "autoBounty", "spawnRift", "autoLuckEgg", "autoRiftEgg",
+			"autoHatchInventoryEgg", "autoCurrencyRefill", "autoGemGenie", "autoDailyHourlyChallenge",
+			"autoGlobalIncentive", "autoObby" }
+		local function syncHouseFocus()
+			if Config.autoXmasGifts == true and type(Config.xmasFocusSaved) ~= "table" then
+				local saved = {}
+				for _, key in ipairs(FOCUS_KEYS) do
+					if Config[key] == true then saved[key] = true; Config[key] = false end
+				end
+				Config.xmasFocusSaved = saved
+				saveConfig()
+				setStatus("Farming houses: hatching and other automation are paused.")
+			elseif Config.autoXmasGifts ~= true and type(Config.xmasFocusSaved) == "table" then
+				for key in pairs(Config.xmasFocusSaved) do Config[key] = true end
+				Config.xmasFocusSaved = nil
+				saveConfig()
+				setStatus("House farming off: hatching and other automation are back on.")
+			end
+		end
 		while isCurrentRun() do
 			task.wait(2)
+			pcall(syncHouseFocus)
 			if Config.safeMode == true then
 				setStatus("Safe Mode is on, so Christmas automation is paused.")
 				continue
@@ -29055,6 +29121,28 @@ local function buildSimulatedHatchPayload(pet, info)
 end
 
 do
+	-- A pet that did not come from an egg (e.g. Giant Sack o' Angel from cabins): the same
+	-- embed as a hatch, titled "found", with the source and extra lines in place of Egg.
+	activeStates.BGSI_Lite_SendFoundPetWebhook = function(pet, sourceName, extraLine)
+		if not Config.webhookEnabled or tostring(Config.webhookURL or "") == "" or type(pet) ~= "table" then return end -- scriptStateKM module
+		local info = type(petRarityData) == "table" and petRarityData[pet.Name] or {}
+		local copy = table.clone(pet)
+		copy.Super = false
+		local payload = buildSimulatedHatchPayload(copy, info)
+		local embed = payload.embeds[1]
+		embed.description = embed.description:gsub(" hatched a ", " found a ", 1)
+		for _, field in ipairs(embed.fields) do
+			if field.name == "Pet Info" then
+				local lines = string.split(field.value, "\n")
+				lines[1] = "\240\159\142\129 Source: **" .. tostring(sourceName) .. "**"
+				if extraLine then table.insert(lines, 2, extraLine) end
+				field.value = table.concat(lines, "\n")
+			end
+		end
+		for url in string.gmatch(tostring(Config.webhookURL or ""), "([^,%s]+)") do
+			pcall(runRebirthFuse, url, payload)
+		end
+	end
 	scriptStateKM:AddSection("Hatch Embed")
 	scriptStateKM:AddToggle("WebhookShowUserInfo", {
 		Title = "Show User Info",

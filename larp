@@ -1,4 +1,4 @@
--- LarpLite modular loader. BGSI_Lite_ScriptVersion = "2026.11.30.1"
+-- LarpLite modular loader. BGSI_Lite_ScriptVersion = "2026.11.30.2"
 -- Defaults are lower priority than saved settings. Config is an explicit override.
 local supplied = ...
 local globalEnv = (getgenv and getgenv()) or _G
@@ -19,13 +19,13 @@ end
 local options = copy(type(supplied) == "table" and supplied or globalEnv._1rzHubLiteLoaderOptions or {})
 local baseURL = "https://raw.githubusercontent.com/nf4z/larp/main/"
 local modules = {
-	["core"] = { path = "modules/core/f29a285f18780924dad8.lua", bytes = 493617, blocks = 22 },
-	["changelog"] = { path = "modules/changelog/6298ef51fe49257ae347.lua", bytes = 88011, blocks = 1 },
+	["core"] = { path = "modules/core/a83e9c39c7d1de697652.lua", bytes = 493617, blocks = 22 },
+	["changelog"] = { path = "modules/changelog/83c5f2d4ff0962555344.lua", bytes = 88242, blocks = 1 },
 	["main"] = { path = "modules/main/b41a8407a052e9f22b40.lua", bytes = 1437, blocks = 3 },
 	["stats"] = { path = "modules/stats/a60bb4c7f6ec0a8fe5ef.lua", bytes = 6510, blocks = 2 },
 	["server"] = { path = "modules/server/a04438ac59767b371ae6.lua", bytes = 17503, blocks = 2 },
 	["eggs"] = { path = "modules/eggs/607de70f5763f1e131f1.lua", bytes = 24639, blocks = 3 },
-	["halloween"] = { path = "modules/halloween/9cbdf82a56a3c44108f5.lua", bytes = 12916, blocks = 2 },
+	["halloween"] = { path = "modules/halloween/30c19c731d47689ce84f.lua", bytes = 15740, blocks = 2 },
 	["comp"] = { path = "modules/comp/3d15cde4568623505866.lua", bytes = 6364, blocks = 2 },
 	["event"] = { path = "modules/event/402e630e2e462d98adc9.lua", bytes = 4526, blocks = 2 },
 	["chests"] = { path = "modules/chests/dddfb9396648bf0c2718.lua", bytes = 8207, blocks = 2 },
@@ -38,7 +38,7 @@ local modules = {
 	["shrines"] = { path = "modules/shrines/a48061b42b819570e9ab.lua", bytes = 13524, blocks = 2 },
 	["rebirth"] = { path = "modules/rebirth/376309593c9121acbf88.lua", bytes = 4495, blocks = 2 },
 	["fishing"] = { path = "modules/fishing/1310decbe12e5d8d483a.lua", bytes = 20398, blocks = 1 },
-	["webhooks"] = { path = "modules/webhooks/0538a8ad0246f4beaac5.lua", bytes = 10119, blocks = 2 },
+	["webhooks"] = { path = "modules/webhooks/d215b864ceaf01054405.lua", bytes = 11266, blocks = 2 },
 	["other"] = { path = "modules/other/a7a13c5ffe30832c0e6f.lua", bytes = 6971, blocks = 2 },
 	["leader"] = { path = "modules/leader/5ffa0817482ba066b949.lua", bytes = 37688, blocks = 1 }
 }
@@ -254,4 +254,4 @@ end
 bootNote("started")
 -- Drop manifest and initialization closures; running features retain their own closures.
 discard()
-return { Version = "2026.11.30.1" }
+return { Version = "2026.11.30.2" }
