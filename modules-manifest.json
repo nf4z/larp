@@ -1,14 +1,14 @@
 {
-  "version": "2026.11.29.7",
+  "version": "2026.11.30.1",
   "modules": {
     "core": {
-      "path": "modules/core/e40e73d3869da59dd615.lua",
-      "bytes": 493494,
-      "blocks": 21
+      "path": "modules/core/f29a285f18780924dad8.lua",
+      "bytes": 493617,
+      "blocks": 22
     },
     "changelog": {
-      "path": "modules/changelog/9c9bf5b6218ed152a89f.lua",
-      "bytes": 87781,
+      "path": "modules/changelog/6298ef51fe49257ae347.lua",
+      "bytes": 88011,
       "blocks": 1
     },
     "main": {
@@ -62,9 +62,9 @@
       "blocks": 2
     },
     "game": {
-      "path": "modules/game/bb356c54b9a9d09a6e47.lua",
-      "bytes": 248046,
-      "blocks": 2
+      "path": "modules/game/ca546e6a05e76309ac5f.lua",
+      "bytes": 248800,
+      "blocks": 3
     },
     "enchant": {
       "path": "modules/enchant/3c9d620a40839b4d93bd.lua",
@@ -310,7 +310,7 @@
       14
     ],
     [
-      "enchant",
+      "game",
       3
     ],
     [
@@ -318,15 +318,15 @@
       15
     ],
     [
-      "quests",
-      2
+      "enchant",
+      3
     ],
     [
       "core",
       16
     ],
     [
-      "guilds",
+      "quests",
       2
     ],
     [
@@ -334,7 +334,7 @@
       17
     ],
     [
-      "server",
+      "guilds",
       2
     ],
     [
@@ -342,7 +342,7 @@
       18
     ],
     [
-      "shrines",
+      "server",
       2
     ],
     [
@@ -350,7 +350,7 @@
       19
     ],
     [
-      "webhooks",
+      "shrines",
       2
     ],
     [
@@ -358,12 +358,20 @@
       20
     ],
     [
+      "webhooks",
+      2
+    ],
+    [
+      "core",
+      21
+    ],
+    [
       "leader",
       1
     ],
     [
       "core",
-      21
+      22
     ]
   ],
   "locals": [
@@ -504,5 +512,5 @@
     "buildSimulatedHatchPayload",
     "autoUpdateReloadQueued"
   ],
-  "statements": 582
+  "statements": 583
 }

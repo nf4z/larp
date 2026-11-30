@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.11.29.7"
+activeStates.BGSI_Lite_ScriptVersion = "2026.11.30.1"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,13 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.11.30.1",
+		releasedAt = "November 30, 2026",
+		notes = {
+			{ title = "Pet stats on the dashboard", description = "Hatches now send the pet's real stats so the site can show them.", icon = "star" },
+		},
+	},
 	{
 		version = "2026.11.29.7",
 		releasedAt = "November 29, 2026",
@@ -22824,6 +22831,32 @@ local CURRENCY_STAT_KEY_BY_CATEGORY = {
 	coins = "Coins",
 	bubble = "Bubbles",
 }
+-- A pet's stats exactly as the game's pet tooltip shows them: PetUtil:GetStats(pet, data)
+-- applies the species stats, enchants (looter/bubbler), team-up and variant multipliers.
+-- Sent with each dashboard hatch so the site can show Bubbles/Coins/Gems etc.
+do -- built into the gameTab module: core is at its size budget
+local petStatUtil
+activeStates.BGSI_Lite_GetPetStats = function(pet)
+	if type(pet) ~= "table" or not pet.Name then
+		return nil
+	end
+	local ok, stats = pcall(function()
+		petStatUtil = petStatUtil or require(ReplicatedStorage.Shared.Utils.Stats.PetUtil)
+		return petStatUtil:GetStats(pet, profileStore:IsReady() and profileStore:Get() or nil)
+	end)
+	if not ok or type(stats) ~= "table" then
+		return nil
+	end
+	local out, count = {}, 0
+	for name, amount in pairs(stats) do
+		if type(amount) == "number" and amount == amount and count < 12 then
+			out[tostring(name)] = math.floor(amount * 100 + 0.5) / 100
+			count += 1
+		end
+	end
+	return count > 0 and out or nil
+end
+end
 -- Picks whichever saved team's name best matches each category, e.g. a team named
 -- "Gem Farm" matches "gems" via the "gem" keyword. First match wins per category.
 activeStates.BGSI_Lite_DetectCurrencyTeamKeys = function(playerData)
@@ -29635,6 +29668,7 @@ activeStates.BGSI_Lite_InstallPetWebhookListener = function()
 									super = isSuper,
 									enchantments = enchantments,
 									existingCount = existingCount,
+									stats = activeStates.BGSI_Lite_GetPetStats and activeStates.BGSI_Lite_GetPetStats(hatchedPet),
 								})
 								if #pendingHatches > 500 then
 									table.remove(pendingHatches, 1)

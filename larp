@@ -1,4 +1,4 @@
--- LarpLite modular loader. BGSI_Lite_ScriptVersion = "2026.11.29.7"
+-- LarpLite modular loader. BGSI_Lite_ScriptVersion = "2026.11.30.1"
 -- Defaults are lower priority than saved settings. Config is an explicit override.
 local supplied = ...
 local globalEnv = (getgenv and getgenv()) or _G
@@ -19,8 +19,8 @@ end
 local options = copy(type(supplied) == "table" and supplied or globalEnv._1rzHubLiteLoaderOptions or {})
 local baseURL = "https://raw.githubusercontent.com/nf4z/larp/main/"
 local modules = {
-	["core"] = { path = "modules/core/e40e73d3869da59dd615.lua", bytes = 493494, blocks = 21 },
-	["changelog"] = { path = "modules/changelog/9c9bf5b6218ed152a89f.lua", bytes = 87781, blocks = 1 },
+	["core"] = { path = "modules/core/f29a285f18780924dad8.lua", bytes = 493617, blocks = 22 },
+	["changelog"] = { path = "modules/changelog/6298ef51fe49257ae347.lua", bytes = 88011, blocks = 1 },
 	["main"] = { path = "modules/main/b41a8407a052e9f22b40.lua", bytes = 1437, blocks = 3 },
 	["stats"] = { path = "modules/stats/a60bb4c7f6ec0a8fe5ef.lua", bytes = 6510, blocks = 2 },
 	["server"] = { path = "modules/server/a04438ac59767b371ae6.lua", bytes = 17503, blocks = 2 },
@@ -31,7 +31,7 @@ local modules = {
 	["chests"] = { path = "modules/chests/dddfb9396648bf0c2718.lua", bytes = 8207, blocks = 2 },
 	["potions"] = { path = "modules/potions/860f84ba52b7ee95244b.lua", bytes = 59439, blocks = 2 },
 	["rifts"] = { path = "modules/rifts/b051734413c9a32014dc.lua", bytes = 24165, blocks = 2 },
-	["game"] = { path = "modules/game/bb356c54b9a9d09a6e47.lua", bytes = 248046, blocks = 2 },
+	["game"] = { path = "modules/game/ca546e6a05e76309ac5f.lua", bytes = 248800, blocks = 3 },
 	["enchant"] = { path = "modules/enchant/3c9d620a40839b4d93bd.lua", bytes = 9107, blocks = 3 },
 	["quests"] = { path = "modules/quests/360d1f4d50e5c575da7e.lua", bytes = 19977, blocks = 2 },
 	["guilds"] = { path = "modules/guilds/f5f5270763a120767394.lua", bytes = 16307, blocks = 2 },
@@ -92,20 +92,22 @@ local steps = {
 	{ "game", 2 },
 	{ "enchant", 2 },
 	{ "core", 14 },
-	{ "enchant", 3 },
+	{ "game", 3 },
 	{ "core", 15 },
-	{ "quests", 2 },
+	{ "enchant", 3 },
 	{ "core", 16 },
-	{ "guilds", 2 },
+	{ "quests", 2 },
 	{ "core", 17 },
-	{ "server", 2 },
+	{ "guilds", 2 },
 	{ "core", 18 },
-	{ "shrines", 2 },
+	{ "server", 2 },
 	{ "core", 19 },
-	{ "webhooks", 2 },
+	{ "shrines", 2 },
 	{ "core", 20 },
+	{ "webhooks", 2 },
+	{ "core", 21 },
 	{ "leader", 1 },
-	{ "core", 21 }
+	{ "core", 22 }
 }
 local declared = { ["loaderOptions"] = true, ["Players"] = true, ["ReplicatedStorage"] = true, ["Workspace"] = true, ["HttpService"] = true, ["RunService"] = true, ["VirtualInputManager"] = true, ["CollectionService"] = true, ["CoreGui"] = true, ["TeleportService"] = true, ["UserInputService"] = true, ["LocalPlayer"] = true, ["activeStates"] = true, ["currentRunToken"] = true, ["configAccountId"] = true, ["configFile"] = true, ["sharedConfigFile"] = true, ["defaultConfig"] = true, ["copyLoaderValue"] = true, ["applyLoaderSettings"] = true, ["legacyConfigFile"] = true, ["Config"] = true, ["webhookHatchTrackerFile"] = true, ["Interface"] = true, ["profileStore"] = true, ["timeModule"] = true, ["questModule"] = true, ["enchantModule"] = true, ["enchantData"] = true, ["petRarityData"] = true, ["eggDataModule"] = true, ["riftData"] = true, ["bountyUtil"] = true, ["potionData"] = true, ["giftData"] = true, ["itemUtil"] = true, ["carnivalRebirthUtil"] = true, ["carnivalRemoteModule"] = true, ["sharedConstants"] = true, ["networkRemote"] = true, ["remoteEvent"] = true, ["remoteFunction"] = true, ["hatchEffectModule"] = true, ["scriptStateID"] = true, ["fallbackUtilityE"] = true, ["sharedEnv"] = true, ["eggChunkerTracker"] = true, ["autoPatchEnabled"] = true, ["defaultTeleportHeight"] = true, ["infinityEggHeight"] = true, ["cachedEggLookup"] = true, ["cachedEggList"] = true, ["cacheTime"] = true, ["scriptStateTU"] = true, ["scanNotificationInProgress"] = true, ["teleportOffsetY"] = true, ["lastFiredForNextEggOpenAt"] = true, ["gemShopSlots"] = true, ["gemReserveThreshold"] = true, ["scriptStateAAN"] = true, ["scriptStateZG"] = true, ["scriptStateHD"] = true, ["scriptStateCE"] = true, ["pauseInProgress"] = true, ["scriptStateOG"] = true, ["scriptStateDB"] = true, ["eggTab"] = true, ["halloweenTab"] = true, ["compTab"] = true, ["scriptStateCZ"] = true, ["potionTab"] = true, ["scriptStateYT"] = true, ["riftsTabStub"] = true, ["riftsTab"] = true, ["gameTab"] = true, ["scriptStateTJ"] = true, ["scriptStateUC"] = true, ["scriptStateOB"] = true, ["scriptStateGB"] = true, ["winterAltarMachineName"] = true, ["winterAltarNoPetsOption"] = true, ["winterAltarUtil"] = true, ["winterAltarPetDropdown"] = true, ["winterAltarStatusText"] = true, ["winterAltarSupportedNames"] = true, ["isWinterAltarPetUsable"] = true, ["getWinterAltarOwnedPetNames"] = true, ["getSelectedWinterAltarNames"] = true, ["winterAltarListedNames"] = true, ["winterAltarIdleStatusShown"] = true, ["refreshWinterAltarPetList"] = true, ["scriptStateKM"] = true, ["scriptStateAFW"] = true, ["setLuckEggActive"] = true, ["scriptStateAAR"] = true, ["SUPER_LEGENDARY_ENCHANT_KEY_BY_ID"] = true, ["autoSetupTeamConfigGeneration"] = true, ["autoSetupTeamApplyQueued"] = true, ["CURRENCY_TEAM_KEYWORDS"] = true, ["CURRENCY_STAT_KEY_BY_CATEGORY"] = true, ["specialWebhookEnchantNames"] = true, ["superWebhookEnchantNames"] = true, ["superEnchantBadgeFiles"] = true, ["getEnchantedSuperWebhookIcon"] = true, ["dualEnchantWhitelist"] = true, ["normalizedDualEnchantWhitelist"] = true, ["isDualEnchantWhitelisted"] = true, ["autoEnchantThreadRunning"] = true, ["ENCHANT_REROLL_COOLDOWN"] = true, ["getMaxEnchantSlotsForPet"] = true, ["formatWebhookNumber"] = true, ["scriptStateDX"] = true, ["statsUtil"] = true, ["worldUtil"] = true, ["buildWebhookUserInfoField"] = true, ["isWebhookRebirthMachineReward"] = true, ["LIVE_WEBHOOK_UPDATE_INTERVAL"] = true, ["getLiveWebhookRequestFunction"] = true, ["normalizeLiveWebhookUrl"] = true, ["getLiveWebhookMessageUrl"] = true, ["formatLiveWebhookNumber"] = true, ["formatLiveWebhookUptime"] = true, ["liveWebhookHeadshotUrl"] = true, ["liveWebhookHeadshotFetchedAt"] = true, ["getLiveWebhookHeadshotUrl"] = true, ["getLiveWebhookStats"] = true, ["buildLiveWebhookPayload"] = true, ["postLiveWebhook"] = true, ["editLiveWebhook"] = true, ["stopLiveWebhook"] = true, ["startLiveWebhook"] = true, ["makeSimulatedHatchPet"] = true, ["simulatedSuperEnchantWeights"] = true, ["rollSimulatedSuperEnchants"] = true, ["buildSimulatedHatchPayload"] = true, ["autoUpdateReloadQueued"] = true }
 -- Each run owns its helpers, so replaced functions do not accumulate in globals.
@@ -252,4 +254,4 @@ end
 bootNote("started")
 -- Drop manifest and initialization closures; running features retain their own closures.
 discard()
-return { Version = "2026.11.29.7" }
+return { Version = "2026.11.30.1" }
