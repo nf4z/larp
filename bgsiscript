@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 40 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 41 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 40 then
+if prior and prior.Starting and prior.Revision == 41 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 40, ScriptVersion = "v123", State = private}
+local runtime = {Starting = true, Revision = 41, ScriptVersion = "v124", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -11490,6 +11490,45 @@ local function getPetTrueRarity(petName)
     return nil
 end
 
+-- The game opens the Season window by itself after every season claim (its
+-- "SeasonItemsClaimed" handler calls GuiFrame:Open("Season")), and it then sat on screen.
+-- Close it through the game's own GuiFrame - but only when the game opened it, not when
+-- you already had it open and claimed from it.
+local seasonGuiFrame
+pcall(function() seasonGuiFrame = require(ReplicatedStorage.Client.Gui.GuiFrame) end)
+local function seasonWindowOpen()
+    if seasonGuiFrame and seasonGuiFrame.IsOpen then
+        local ok, open = pcall(seasonGuiFrame.IsOpen, seasonGuiFrame, "Season")
+        if ok then return open == true end
+    end
+    local screenGui = player:FindFirstChild("PlayerGui") and player.PlayerGui:FindFirstChild("ScreenGui")
+    local seasonUI = screenGui and screenGui:FindFirstChild("Season")
+    return seasonUI ~= nil and seasonUI.Visible
+end
+local function closeSeasonWindow()
+    if not seasonWindowOpen() then return false end
+    if seasonGuiFrame and seasonGuiFrame.Close and pcall(seasonGuiFrame.Close, seasonGuiFrame) and not seasonWindowOpen() then
+        return true
+    end
+    local screenGui = player:FindFirstChild("PlayerGui") and player.PlayerGui:FindFirstChild("ScreenGui")
+    local seasonUI = screenGui and screenGui:FindFirstChild("Season")
+    if seasonUI then runtime.Set(seasonUI, "Visible", false) end
+    return true
+end
+runtime.Connect(RE.OnClientEvent, function(action)
+    if action ~= "SeasonItemsClaimed" then return end
+    local wasOpen = seasonWindowOpen()
+    if wasOpen then return end
+    -- The game waits for any hatch to finish before opening it, so watch for a while.
+    task.spawn(function()
+        local deadline = os.clock() + 20
+        while os.clock() < deadline do
+            task.wait(0.2)
+            if closeSeasonWindow() then return end
+        end
+    end)
+end)
+
 local function checkSeasonPremiumPet()
     local data = LocalData:Get()
     if not data or not data.Season then return nil end
@@ -11677,7 +11716,7 @@ QuestTab:Toggle({
 
 QuestTab:Paragraph({
     Title = "Auto Claim Season Pass Info",
-    Desc = "Will STOP if there's a Celestial/Infinity/Void pet on Premium side! (Only works if you DON'T have Premium Pass)",
+    Desc = "Claims with the season remote. Pauses while a Celestial/Infinity/Void pet is the next Premium reward (only if you don't have Premium Pass), and the Season window that pops up after a claim is closed automatically.",
 })
 
 local seasonStatusParagraph = QuestTab:Paragraph({
@@ -11697,19 +11736,18 @@ local function setSeasonClaim(v)
         
         claimThread = task.spawn(function()
             while claimRunning do
-                local playerGui = player:FindFirstChild("PlayerGui")
-                local screenGui = playerGui and playerGui:FindFirstChild("ScreenGui")
-                local seasonUI = screenGui and screenGui:FindFirstChild("Season")
-                if seasonUI and seasonUI.Visible then
-                    runtime.Set(seasonUI, "Visible", false)
-                    task.wait(1.5)
-                end
-                
+
                 local premiumPet = checkSeasonPremiumPet()
                 
                 if premiumPet then
-                    claimRunning = false
-                    
+                    -- Pause claiming (the toggle stays on): nothing is claimed while this
+                    -- pet is the next Premium reward. It pings once per tier - even across
+                    -- reloads - and claiming resumes by itself once you're past that tier.
+                    local alreadyNotified = questSettings.seasonStopTier == premiumPet.tier
+                    questSettings.seasonStopTier = premiumPet.tier
+                    getgenv().HubSettings.quest = questSettings
+                    saveHubSettings()
+
                     local rarityText = premiumPet.rarity
                     if premiumPet.xl then rarityText = rarityText .. " XL" end
                     
@@ -11717,14 +11755,19 @@ local function setSeasonClaim(v)
                     getgenv().ActivityStatus.trigger = true
                     
                     pcall(function()
-                        seasonStatusParagraph:SetTitle("STOPPED")
-                        seasonStatusParagraph:SetDesc(premiumPet.name .. " [" .. rarityText .. "] at Tier " .. premiumPet.tier)
+                        seasonStatusParagraph:SetTitle("PAUSED")
+                        seasonStatusParagraph:SetDesc(premiumPet.name .. " [" .. rarityText .. "] at Tier " .. premiumPet.tier .. " - buy Premium or claim it to continue")
                     end)
-                    
-                    sendSeasonPremiumWebhook(premiumPet)
-                    break
+
+                    if not alreadyNotified then sendSeasonPremiumWebhook(premiumPet) end
+                    task.wait(10)
+                    continue
                 end
-                
+
+                pcall(function()
+                    seasonStatusParagraph:SetTitle("Season Auto Claim")
+                    seasonStatusParagraph:SetDesc("ON")
+                end)
                 pcall(function() RE:FireServer("ClaimSeason") end)
                 task.wait(5)
             end

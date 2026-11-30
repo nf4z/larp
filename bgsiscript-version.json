@@ -1,7 +1,7 @@
 {
   "schema": 1,
-  "version": "v123",
-  "revision": 40,
-  "path": "releases/bgsiscript/v123-r40.lua",
-  "sha256": "db271d4c98d1b982f8681ba3b5ec9c1d1323cf32207d48ec93fa0974c023557b"
+  "version": "v124",
+  "revision": 41,
+  "path": "releases/bgsiscript/v124-r41.lua",
+  "sha256": "12c6fa90290e92fed9412d5dbc34ae0ceda983199740b80f36cf60fb2b92bc83"
 }
