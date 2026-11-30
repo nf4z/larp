@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 37 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 38 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 37 then
+if prior and prior.Starting and prior.Revision == 38 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 37, ScriptVersion = "v120", State = private}
+local runtime = {Starting = true, Revision = 38, ScriptVersion = "v121", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -9218,6 +9218,11 @@ end
 -- enchanting stops for good until it's turned back on.
 -- ======================================
 local enchantStopReason = nil
+local REROLL_COOLDOWN = 0.26 -- Constants.EnchantRerollCooldown is 0.25 in the game file
+pcall(function()
+    local constants = require(ReplicatedStorage.Shared.Constants)
+    if tonumber(constants.EnchantRerollCooldown) then REROLL_COOLDOWN = tonumber(constants.EnchantRerollCooldown) + 0.01 end
+end)
 local function shadowCrystalCount()
     local data = LocalData:Get()
     return data and data.Powerups and tonumber(data.Powerups["Shadow Crystal"]) or 0
@@ -9253,6 +9258,7 @@ end
 local function enchantSingleSlot(petId, targetSlot, targetEnchantId)
     local targetIsSecret = isSecretOnly(targetEnchantId)
     local noChange = 0
+    local rollChecked = false
 
     while enchantRunning do
         local pet = findPetById(petId)
@@ -9275,13 +9281,18 @@ local function enchantSingleSlot(petId, targetSlot, targetEnchantId)
         end
 
         -- The game says this pet can't roll it (rarity, Super or missing Special mastery).
-        if canPetRoll(pet, targetEnchantId) == false then
-            warn(("[Enchant] %s can't roll %s; skipped"):format(tostring(pet.Name), tostring(ENCHANT_DISPLAY[targetEnchantId] or targetEnchantId)))
-            return false
+        -- Asked once per pet: the answer doesn't change between rolls.
+        if not rollChecked then
+            rollChecked = true
+            if canPetRoll(pet, targetEnchantId) == false then
+                warn(("[Enchant] %s can't roll %s; skipped"):format(tostring(pet.Name), tostring(ENCHANT_DISPLAY[targetEnchantId] or targetEnchantId)))
+                return false
+            end
         end
 
         local before = enchantSignature(pet)
         local crystalsBefore = shadowCrystalCount()
+        local firedAt = os.clock()
         if targetIsSecret then
             if crystalsBefore < 1 then
                 stopEnchantingFor("out of Shadow Crystals")
@@ -9296,10 +9307,10 @@ local function enchantSingleSlot(petId, targetSlot, targetEnchantId)
 
         -- Wait for this roll to land before deciding anything, so a second crystal is
         -- never fired at a pet that already got its enchant.
-        local deadline = os.clock() + 4
+        local deadline = firedAt + 4
         local changed = false
         repeat
-            task.wait(0.15)
+            task.wait(0.05)
             changed = enchantSignature(findPetById(petId)) ~= before
         until changed or os.clock() >= deadline or not enchantRunning
 
@@ -9316,7 +9327,9 @@ local function enchantSingleSlot(petId, targetSlot, targetEnchantId)
                 return false
             end
         end
-        task.wait(math.max(COOLDOWN, 0.3))
+        -- Next roll as soon as the game's reroll cooldown (0.25s) allows.
+        local wait = REROLL_COOLDOWN - (os.clock() - firedAt)
+        if wait > 0 then task.wait(wait) end
     end
     return false
 end
