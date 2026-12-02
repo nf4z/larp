@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.11.30.5"
+activeStates.BGSI_Lite_ScriptVersion = "2026.12.2.1"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,13 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.12.2.1",
+		releasedAt = "December 2, 2026",
+		notes = {
+			{ title = "Full storage cleanup", description = "Shiny/Mythic/XL Legendaries above 20 copies are deleted too, and cleanup runs every 5s while storage is full.", icon = "trash-2" },
+		},
+	},
 	{
 		version = "2026.11.30.5",
 		releasedAt = "November 30, 2026",
@@ -6018,133 +6025,6 @@ activeStates.BGSI_Lite_FindPetById = function(playerData, petId)
 		end
 	end
 	return nil
-end
-activeStates.BGSI_Lite_CleanupFullPetInventory = function()
-	if Config.autoInventoryCleanup ~= true or activeStates.BGSI_Lite_PetInventoryCleanupActive then
-		return false
-	end
-	local playerData = profileStore:IsReady() and profileStore:Get() or nil
-	if type(playerData) ~= "table" then
-		return false
-	end
-	-- Used to require the pet inventory to be literally full before trimming anything,
-	-- which meant a high-count non-Super duplicate stack (Legendary and below - Super
-	-- Legendary/Celestial/Infinity/Void/Secret never qualify as disposable to begin
-	-- with, see BGSI_Lite_GetDisposablePetRank) just sat there forever as long as any
-	-- free slot remained. The candidate selection below already only touches stacks
-	-- whose count exceeds the configured minimum, so it's already scoped to "high
-	-- counts" - there's no need to also wait for the inventory to fill up first.
-	local minimumCopies = math.max(2, math.floor(tonumber(Config.inventoryCleanupMinCopies) or 10))
-	local candidateGroups = {}
-	for _, pet in ipairs(type(playerData) == "table" and type(playerData.Pets) == "table" and playerData.Pets or {}) do
-		local petRank = activeStates.BGSI_Lite_GetDisposablePetRank(pet)
-		local petId = type(pet) == "table" and tostring(pet.Id or "") or ""
-		if petRank and petId ~= "" and not activeStates.BGSI_Lite_IsPetEquipped(playerData, petId) then
-			local petName = tostring(pet.Name or "")
-			local petAmount = math.max(1, math.floor(tonumber(pet.Amount or pet.Count) or 1))
-			local candidateKey = petName .. "|" .. tostring(petRank)
-			local candidateGroup = candidateGroups[candidateKey]
-			if not candidateGroup then
-				candidateGroup = { name = petName, rank = petRank, amount = 0, pets = {} }
-				candidateGroups[candidateKey] = candidateGroup
-			end
-			candidateGroup.amount += petAmount
-			table.insert(candidateGroup.pets, { id = petId, amount = petAmount })
-		end
-	end
-	local candidates = {}
-	for _, candidateGroup in pairs(candidateGroups) do
-		if candidateGroup.amount > minimumCopies then
-			table.sort(candidateGroup.pets, function(leftPet, rightPet)
-				return leftPet.amount < rightPet.amount
-			end)
-			table.insert(candidates, candidateGroup)
-		end
-	end
-	table.sort(candidates, function(leftCandidate, rightCandidate)
-		if leftCandidate.rank ~= rightCandidate.rank then
-			return leftCandidate.rank < rightCandidate.rank
-		end
-		if leftCandidate.amount ~= rightCandidate.amount then
-			return leftCandidate.amount > rightCandidate.amount
-		end
-		return leftCandidate.name < rightCandidate.name
-	end)
-	if not candidates[1] then
-		return false
-	end
-	activeStates.BGSI_Lite_BlockedCleanupPets = type(activeStates.BGSI_Lite_BlockedCleanupPets) == "table"
-			and activeStates.BGSI_Lite_BlockedCleanupPets
-		or {}
-	for petId, blockedAt in pairs(activeStates.BGSI_Lite_BlockedCleanupPets) do
-		if tick() - (tonumber(blockedAt) or 0) >= 60 then
-			activeStates.BGSI_Lite_BlockedCleanupPets[petId] = nil
-		end
-	end
-	activeStates.BGSI_Lite_PetInventoryCleanupActive = true
-	local deletedAmount = 0
-	local cleanupOk = pcall(function()
-		for _, selectedCandidate in ipairs(candidates) do
-			local remainingCopies = selectedCandidate.amount
-			for _, candidatePet in ipairs(selectedCandidate.pets) do
-				if not isCurrentRun() then
-					return
-				end
-				playerData = profileStore:IsReady() and profileStore:Get() or nil
-				local livePet = activeStates.BGSI_Lite_FindPetById(playerData, candidatePet.id)
-				local amountBeforeDelete = livePet
-						and math.max(1, math.floor(tonumber(livePet.Amount or livePet.Count) or 1))
-					or 0
-				-- How many copies of this stack may go without dropping the total below
-				-- the configured minimum. The old check only allowed deleting a stack
-				-- whole, so a single stack larger than the minimum could never be
-				-- trimmed at all - the usual case, and the reason cleanup looked dead
-				-- even before the remote call itself was wrong.
-				local deletableAmount = math.min(amountBeforeDelete, remainingCopies - minimumCopies)
-				if
-					livePet
-					and livePet.Name == selectedCandidate.name
-					and activeStates.BGSI_Lite_GetDisposablePetRank(livePet)
-					and not activeStates.BGSI_Lite_IsPetEquipped(playerData, candidatePet.id)
-					and deletableAmount >= 1
-					and activeStates.BGSI_Lite_BlockedCleanupPets[candidatePet.id] == nil
-				then
-					-- The game fires DeletePet with three arguments: the 36-character pet
-					-- id, how many copies to delete, and whether the pet was picked from a
-					-- team. This used to send only the id, so the server saw no amount and
-					-- deleted nothing at all.
-					local deleteId = string.sub(tostring(candidatePet.id), 1, 36)
-					local amountAfterDelete = amountBeforeDelete
-					for _ = 1, 3 do
-						remoteEvent:FireServer("DeletePet", deleteId, deletableAmount, false)
-						local deleteDeadline = tick() + 4
-						repeat
-							task.wait(0.1)
-							playerData = profileStore:IsReady() and profileStore:Get() or nil
-							livePet = activeStates.BGSI_Lite_FindPetById(playerData, candidatePet.id)
-							amountAfterDelete = livePet
-									and math.max(1, math.floor(tonumber(livePet.Amount or livePet.Count) or 1))
-								or 0
-						until amountAfterDelete < amountBeforeDelete or tick() >= deleteDeadline
-						if amountAfterDelete < amountBeforeDelete then
-							break
-						end
-						task.wait(0.5)
-					end
-					if amountAfterDelete < amountBeforeDelete then
-						local removedAmount = amountBeforeDelete - amountAfterDelete
-						deletedAmount += removedAmount
-						remainingCopies -= removedAmount
-					else
-						activeStates.BGSI_Lite_BlockedCleanupPets[candidatePet.id] = tick()
-					end
-				end
-			end
-		end
-	end)
-	activeStates.BGSI_Lite_PetInventoryCleanupActive = false
-	activeStates.BGSI_Lite_LastPetInventoryCleanup = cleanupOk and tick() or tick() - 15
-	return cleanupOk and deletedAmount > 0
 end
 task.spawn(function()
 	while isCurrentRun() do
@@ -23022,6 +22902,119 @@ activeStates.BGSI_Lite_GetPetStats = function(pet)
 		end
 	end
 	return count > 0 and out or nil
+end
+end
+do -- built into the gameTab module: core is at its size budget
+-- Pet storage cleanup. Deletes extra copies of Legendary-and-below pets, never Secret or
+-- rarer, Super, enchanted, locked or levelled pets. Shiny/Mythic/XL Legendaries are kept
+-- down to 20 per pet and variant (they filled whole inventories before, because variants
+-- were never touched); normal pets keep the "minimum copies" setting. Equipped stacks are
+-- trimmed too but always keep at least one copy. While storage is full it runs every 5s.
+local VARIANT_KEEP = 20
+local RANKS = { Common = 1, Unique = 2, Rare = 3, Epic = 4, Legendary = 5 }
+local function cleanupInfo(pet)
+	if type(pet) ~= "table" or pet.Super == true or pet.IsSuper == true or pet.SuperLegendary == true then return nil end
+	if pet.Locked == true or pet.IsLocked == true or (tonumber(pet.XP) or 0) > 0 then return nil end
+	if next(type(pet.Enchants) == "table" and pet.Enchants or (type(pet.Enchantments) == "table" and pet.Enchantments or {})) ~= nil then return nil end
+	local petInfo = type(petRarityData) == "table" and petRarityData[pet.Name] or nil
+	local rank = RANKS[activeStates.BGSI_Lite_ResolvePetRarity(pet, petInfo)]
+	if not rank then return nil end
+	local shiny = pet.Shiny == true or pet.IsShiny == true
+	local mythic = pet.Mythic == true or pet.IsMythic == true
+	local xl = pet.XL == true or pet.IsXL == true
+	local variant = (shiny and "S" or "") .. (mythic and "M" or "") .. (xl and "X" or "")
+	if variant ~= "" and rank < RANKS.Legendary then return nil end -- variants only for Legendary
+	return rank, variant
+end
+local function amountOf(pet)
+	return pet and math.max(1, math.floor(tonumber(pet.Amount or pet.Count) or 1)) or 0
+end
+activeStates.BGSI_Lite_CleanupFullPetInventory = function()
+	if Config.autoInventoryCleanup ~= true or activeStates.BGSI_Lite_PetInventoryCleanupActive then return false end
+	local playerData = profileStore:IsReady() and profileStore:Get() or nil
+	if type(playerData) ~= "table" or type(playerData.Pets) ~= "table" then return false end
+	local minimumCopies = math.max(2, math.floor(tonumber(Config.inventoryCleanupMinCopies) or 10))
+	local groups = {}
+	for _, pet in ipairs(playerData.Pets) do
+		local rank, variant = cleanupInfo(pet)
+		local petId = rank and tostring(pet.Id or "") or ""
+		if petId ~= "" then
+			local key = tostring(pet.Name) .. "|" .. variant
+			local group = groups[key]
+			if not group then
+				group = { name = tostring(pet.Name), variant = variant, rank = rank, amount = 0, pets = {},
+					keep = variant ~= "" and math.max(minimumCopies, VARIANT_KEEP) or minimumCopies }
+				groups[key] = group
+			end
+			local amount = amountOf(pet)
+			group.amount += amount
+			table.insert(group.pets, { id = petId, amount = amount, equipped = activeStates.BGSI_Lite_IsPetEquipped(playerData, petId) })
+		end
+	end
+	local candidates = {}
+	for _, group in pairs(groups) do
+		if group.amount > group.keep then
+			-- Unequipped stacks first, smallest first; an equipped stack is trimmed last.
+			table.sort(group.pets, function(a, b)
+				if a.equipped ~= b.equipped then return not a.equipped end
+				return a.amount < b.amount
+			end)
+			table.insert(candidates, group)
+		end
+	end
+	if not candidates[1] then return false end
+	table.sort(candidates, function(a, b)
+		if a.rank ~= b.rank then return a.rank < b.rank end
+		return (a.amount - a.keep) > (b.amount - b.keep)
+	end)
+	activeStates.BGSI_Lite_BlockedCleanupPets = type(activeStates.BGSI_Lite_BlockedCleanupPets) == "table" and activeStates.BGSI_Lite_BlockedCleanupPets or {}
+	for petId, blockedAt in pairs(activeStates.BGSI_Lite_BlockedCleanupPets) do
+		if tick() - (tonumber(blockedAt) or 0) >= 60 then activeStates.BGSI_Lite_BlockedCleanupPets[petId] = nil end
+	end
+	activeStates.BGSI_Lite_PetInventoryCleanupActive = true
+	local deleted = 0
+	local ok = pcall(function()
+		for _, group in ipairs(candidates) do
+			local remaining = group.amount
+			for _, entry in ipairs(group.pets) do
+				if not isCurrentRun() or remaining <= group.keep then break end
+				playerData = profileStore:IsReady() and profileStore:Get() or nil
+				local livePet = activeStates.BGSI_Lite_FindPetById(playerData, entry.id)
+				local before = amountOf(livePet)
+				local rank, variant = cleanupInfo(livePet)
+				local deletable = math.min(before - (entry.equipped and 1 or 0), remaining - group.keep)
+				if livePet and rank and variant == group.variant and livePet.Name == group.name
+					and deletable >= 1 and activeStates.BGSI_Lite_BlockedCleanupPets[entry.id] == nil then
+					-- DeletePet(36-character id, amount, picked from a team) - as the game sends it.
+					local after = before
+					for _ = 1, 3 do
+						remoteEvent:FireServer("DeletePet", string.sub(entry.id, 1, 36), deletable, false)
+						local deadline = tick() + 4
+						repeat
+							task.wait(0.1)
+							after = amountOf(activeStates.BGSI_Lite_FindPetById(profileStore:IsReady() and profileStore:Get() or nil, entry.id))
+						until after < before or tick() >= deadline
+						if after < before then break end
+						task.wait(0.5)
+					end
+					if after < before then
+						deleted += before - after
+						remaining -= before - after
+					else
+						activeStates.BGSI_Lite_BlockedCleanupPets[entry.id] = tick()
+					end
+				end
+			end
+		end
+	end)
+	activeStates.BGSI_Lite_PetInventoryCleanupActive = false
+	-- The loop runs this every 20s; while storage is full, every 5s instead.
+	local full = activeStates.BGSI_Lite_IsPetInventoryFull(profileStore:IsReady() and profileStore:Get() or nil)
+	activeStates.BGSI_Lite_LastPetInventoryCleanup = (ok and not full) and tick() or tick() - 15
+	if deleted > 0 then
+		activeStates.BGSI_Lite_ActivityDetail = { text = ("Deleted %d extra pets to free storage"):format(deleted), level = "collect", at = tick() }
+	end
+	return ok and deleted > 0
 end
 end
 -- Picks whichever saved team's name best matches each category, e.g. a team named
