@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 42 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 43 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 42 then
+if prior and prior.Starting and prior.Revision == 43 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 42, ScriptVersion = "v125", State = private}
+local runtime = {Starting = true, Revision = 43, ScriptVersion = "v126", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -13871,27 +13871,22 @@ end
                 end)
                 say("Collected present rain ("..#list.." giftboxes).")
             end
+            local chestRetryAt=0
             local function chest(data)
                 local name="Peppermint Chest"
                 if (tonumber(type(data.Cooldowns)=="table" and data.Cooldowns[name]) or 0)>now() then return end
-                local rendered=workspace:FindFirstChild("Rendered")
-                local chests=rendered and rendered:FindFirstChild("Chests")
-                local model=chests and chests:FindFirstChild(name)
-                away(function()
-                    if model then
-                        local okPivot,pivot=pcall(function() return model:GetPivot() end)
-                        if okPivot then holdAt(pivot.Position+Vector3.new(0,4,0));task.wait(1) end
+                -- Same remote the game's World Map "QuickCollect" uses: claims from anywhere.
+                if os.clock()<(chestRetryAt or 0) then return end
+                for _=1,4 do
+                    pcall(event.FireServer,event,"ClaimChest",name,true)
+                    task.wait(0.4)
+                    local fresh=Profile:Get()
+                    if fresh and type(fresh.Cooldowns)=="table" and (tonumber(fresh.Cooldowns[name]) or 0)>now() then
+                        say("Opened the Peppermint Chest.")
+                        return
                     end
-                    for _=1,10 do
-                        pcall(event.FireServer,event,"ClaimChest",name,true)
-                        task.wait(0.3)
-                        local fresh=Profile:Get()
-                        if fresh and type(fresh.Cooldowns)=="table" and (tonumber(fresh.Cooldowns[name]) or 0)>now() then
-                            say("Opened the Peppermint Chest.")
-                            break
-                        end
-                    end
-                end)
+                end
+                chestRetryAt=os.clock()+60
             end
             local upgradeData
             pcall(function() upgradeData=require(storage.Shared.Data.Christmas26Upgrades) end)
@@ -13990,8 +13985,34 @@ end
                     Values=values,Value=config.items,Multi=true,Callback=function(value)config.items=selected(value);saveHubSettings()end})
                 tab:Toggle({Title="Auto Buy "..options.Label,Icon=options.Icon,Desc="Buys all affordable stock and retries any purchase the game drops.",
                     Value=config.autoBuy==true,Callback=function(value)config.autoBuy=value==true;saveHubSettings()end})
+                tab:Toggle({Title="Visit Shop If Needed",Desc="Off: buy only with the remote from where you are. On: if the game won't sell remotely, step over at most once every 5 minutes.",
+                    Value=config.visit~=false,Callback=function(value)config.visit=value==true;saveHubSettings()end})
                 local status=tab:Paragraph({Title=options.Label.." Status",Desc=definition and "Select items and enable auto buy." or "This shop isn't in the game right now."})
                 local lastTry={}
+                -- Remote first: buy from where you are, and only teleport if the server refused
+                -- that - at most once per 5 minutes, backing off 10 minutes if even that fails.
+                -- (It used to teleport to the shop and back every ~1s for anything unbuyable.)
+                local remoteRefusedUntil,nextVisitAt,visitBackoffUntil=0,0,0
+                local function boughtCounts()
+                    local fresh=Profile:Get()
+                    local live=fresh and fresh.Shops and fresh.Shops[key]
+                    local counts={}
+                    for slot,amount in pairs(type(live)=="table" and type(live.Bought)=="table" and live.Bought or {}) do counts[tonumber(slot) or slot]=tonumber(amount) or 0 end
+                    return counts
+                end
+                local function buySlots(slots)
+                    local before=boughtCounts()
+                    for _,slot in ipairs(slots) do event:FireServer("BuyShopItem",key,slot,true);task.wait(0.15) end
+                    local deadline=os.clock()+2
+                    repeat
+                        task.wait(0.2)
+                        local after=boughtCounts()
+                        for _,slot in ipairs(slots) do
+                            if (after[slot] or 0)>(before[slot] or 0) then return true end
+                        end
+                    until os.clock()>=deadline
+                    return false
+                end
                 local function step()
                     if not definition or config.autoBuy~=true then return end
                     local data=Profile:Get()
@@ -14020,8 +14041,15 @@ end
                             end
                         end
                     end
-                    if #buys>0 then
-                        -- The game only sells to players standing at the shop: step over, buy, come back.
+                    if #buys>0 and os.clock()>=remoteRefusedUntil then
+                        if buySlots(buys) then
+                            status:SetDesc("Bought "..tostring(bought).." (remote)")
+                            return
+                        end
+                        remoteRefusedUntil=os.clock()+60 -- the server wanted you at the shop; don't spam it
+                    end
+                    if #buys>0 and config.visit~=false and os.clock()>=nextVisitAt and os.clock()>=visitBackoffUntil then
+                        nextVisitAt=os.clock()+300
                         local root=Players.LocalPlayer.Character and Players.LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
                         local shopInstance
                         for _,tagged in ipairs(game:GetService("CollectionService"):GetTagged("Shop")) do
@@ -14037,10 +14065,17 @@ end
                                 task.wait(2)
                             end
                         end
-                        for _,slot in ipairs(buys) do event:FireServer("BuyShopItem",key,slot,true);task.wait(0.15) end
-                        if moved then task.wait(0.6);root.CFrame=home;getgenv().questActive=false end
+                        local okBuy=buySlots(buys)
+                        if moved then task.wait(0.4);root.CFrame=home;getgenv().questActive=false end
+                        if not okBuy then visitBackoffUntil=os.clock()+600 end
+                        status:SetDesc(okBuy and ("Bought "..tostring(bought)) or "The game didn't sell it; trying again in 10 minutes.")
+                        return
                     end
-                    status:SetDesc(bought and ("Buying "..bought) or "Waiting for stock or currency.")
+                    if #buys>0 then
+                        status:SetDesc(config.visit==false and "The game only sells at the shop; turn on Visit Shop If Needed to buy." or "Waiting to retry (at most one shop visit every 5 minutes).")
+                        return
+                    end
+                    status:SetDesc("Waiting for stock or currency.")
                 end
                 task.spawn(function()
                     while runtime.Active~=false do
