@@ -1,14 +1,14 @@
 {
-  "version": "2026.12.3.2",
+  "version": "2026.12.3.3",
   "modules": {
     "core": {
-      "path": "modules/core/087f0aa241f5c3c00fa5.lua",
+      "path": "modules/core/0ef7635cc9026bc312fa.lua",
       "bytes": 488978,
       "blocks": 22
     },
     "changelog": {
-      "path": "modules/changelog/1e45814e995af75325a5.lua",
-      "bytes": 89729,
+      "path": "modules/changelog/c226dede44c4793c000c.lua",
+      "bytes": 89944,
       "blocks": 1
     },
     "main": {
@@ -62,8 +62,8 @@
       "blocks": 2
     },
     "game": {
-      "path": "modules/game/3530e313db012a334b41.lua",
-      "bytes": 255773,
+      "path": "modules/game/92d6eb01cf5577063b04.lua",
+      "bytes": 256211,
       "blocks": 3
     },
     "enchant": {

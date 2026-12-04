@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.12.3.2"
+activeStates.BGSI_Lite_ScriptVersion = "2026.12.3.3"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,13 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.12.3.3",
+		releasedAt = "December 3, 2026",
+		notes = {
+			{ title = "Secret Bounty icons", description = "The Secret Bounty banner now gets the pet and egg images.", icon = "image" },
+		},
+	},
 	{
 		version = "2026.12.3.2",
 		releasedAt = "December 3, 2026",
@@ -23063,14 +23070,20 @@ activeStates.BGSI_Lite_GetSecretBounty = function()
 	end)
 	if not ok or type(bounty) ~= "table" or not bounty.Name then return nil end
 	local now = workspace:GetServerTimeNow()
+	local petInfo = type(petRarityData) == "table" and petRarityData[bounty.Name] or nil
 	local assetId = type(activeStates.BGSI_Lite_GetDashboardPetAssetId) == "function"
-		and activeStates.BGSI_Lite_GetDashboardPetAssetId({ Name = bounty.Name }, type(petRarityData) == "table" and petRarityData[bounty.Name] or nil)
-		or nil
+		and activeStates.BGSI_Lite_GetDashboardPetAssetId({ Name = bounty.Name }, petInfo) or nil
+	if not assetId and type(petInfo) == "table" then
+		local images = type(petInfo.Images) == "table" and petInfo.Images or {}
+		assetId = tostring(images[1] or images.Normal or petInfo.Image or ""):match("%d+")
+	end
+	local eggInfo = type(eggDataModule) == "table" and eggDataModule[bounty.Egg] or nil
 	return {
 		name = tostring(bounty.Name),
 		chance = tonumber(bounty.Chance),
 		egg = tostring(bounty.Egg or ""),
 		imageAssetId = assetId,
+		eggImageAssetId = type(eggInfo) == "table" and tostring(eggInfo.Image or eggInfo.Icon or ""):match("%d+") or nil,
 		endsAt = (math.floor(now / 86400) + 1) * 86400, -- it changes once a day
 	}
 end
