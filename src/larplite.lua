@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.12.4.1"
+activeStates.BGSI_Lite_ScriptVersion = "2026.12.4.2"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,13 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.12.4.2",
+		releasedAt = "December 4, 2026",
+		notes = {
+			{ title = "Rarity hatch quests", description = "Quests like Hatch 50 Common Pets now hatch an egg that can drop that rarity.", icon = "egg" },
+		},
+	},
 	{
 		version = "2026.12.4.1",
 		releasedAt = "December 4, 2026",
@@ -7367,6 +7374,10 @@ function getBountyEggName(scriptStateBO)
 			end
 		end
 		if scriptStateLL.Rarity then
+			local rarityEgg = activeStates.BGSI_Lite_EggForRarity and activeStates.BGSI_Lite_EggForRarity(scriptStateLL.Rarity)
+			if rarityEgg then
+				return rarityEgg
+			end
 			if type(scriptStateLL.Rarity) == "string" and string.lower(scriptStateLL.Rarity) == "unique" then
 				return "Void Egg"
 			end
@@ -22954,6 +22965,38 @@ local CURRENCY_STAT_KEY_BY_CATEGORY = {
 -- A pet's stats exactly as the game's pet tooltip shows them: PetUtil:GetStats(pet, data)
 -- applies the species stats, enchants (looter/bubbler), team-up and variant multipliers.
 -- Sent with each dashboard hatch so the site can show Bubbles/Coins/Gems etc.
+do -- built into the gameTab module: core is at its size budget
+	-- "Hatch X <rarity> Pets" quests need an egg that can drop that rarity. Infinity Egg has
+	-- no Common pets, so those quests sat at 0. Prefer the selected egg, then Common Egg.
+	local function eggDrops(eggName, rarity)
+		local info = type(eggDataModule) == "table" and eggDataModule[eggName] or nil
+		local pool = type(info) == "table" and (info.Pool or info.Pets) or nil
+		for key, entry in pairs(type(pool) == "table" and pool or {}) do
+			local item = type(entry) == "table" and entry.Item or nil
+			local name = type(item) == "table" and item.Name
+				or type(entry) == "table" and (entry.Pet or entry.Name)
+				or (type(entry) == "string" and entry) or (type(key) == "string" and key)
+			local petInfo = type(petRarityData) == "table" and petRarityData[name] or nil
+			if type(petInfo) == "table" and petInfo.Rarity == rarity then
+				return true
+			end
+		end
+		return false
+	end
+	activeStates.BGSI_Lite_EggForRarity = function(rarity)
+		if type(rarity) ~= "string" or rarity == "" then return nil end
+		rarity = rarity:sub(1, 1):upper() .. rarity:sub(2):lower()
+		if rarity ~= "Common" and rarity ~= "Rare" and rarity ~= "Epic" then return nil end
+		local selected = Config.selectedEgg
+		if activeStates.BGSI_Lite_IsSpecificEggName(selected) and eggDrops(selected, rarity)
+			and activeStates.BGSI_Lite_CanAffordEgg(selected) ~= false then
+			return selected
+		end
+		if eggDrops("Common Egg", rarity) then return "Common Egg" end
+		return nil
+	end
+end
+
 do -- built into the gameTab module: core is at its size budget
 local petStatUtil
 activeStates.BGSI_Lite_GetPetStats = function(pet)
