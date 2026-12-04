@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.12.2.1"
+activeStates.BGSI_Lite_ScriptVersion = "2026.12.3.2"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,20 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.12.3.2",
+		releasedAt = "December 3, 2026",
+		notes = {
+			{ title = "Secret Bounty on the dashboard", description = "Today's Secret Bounty pet and its egg now show on the site's Servers tab.", icon = "target" },
+		},
+	},
+	{
+		version = "2026.12.3.1",
+		releasedAt = "December 3, 2026",
+		notes = {
+			{ title = "Skip unaffordable quest eggs", description = "Quest hatch tasks for eggs the account can't pay for are skipped until it can.", icon = "skip-forward" },
+		},
+	},
 	{
 		version = "2026.12.2.1",
 		releasedAt = "December 2, 2026",
@@ -6977,7 +6991,29 @@ activeStates.BGSI_Lite_ClearActiveQuest = function(questData, taskIndex)
 	activeStates.BGSI_Lite_ActiveQuest = nil
 end
 
+-- False when the account can't pay for one hatch of the egg (StatsUtil:GetEggCost);
+-- nil when that can't be read or the egg isn't bought with a currency.
+activeStates.BGSI_Lite_CanAffordEgg = function(eggName)
+	local data = profileStore:IsReady() and profileStore:Get() or nil
+	local ok, cost = pcall(function()
+		return require(ReplicatedStorage.Shared.Utils.Stats.StatsUtil):GetEggCost(LocalPlayer, data, eggName)
+	end)
+	if not ok or type(cost) ~= "table" or cost.Type ~= "Currency" or type(cost.Currency) ~= "string" then return nil end
+	local okOwned, owned = pcall(function()
+		return require(ReplicatedStorage.Shared.Utils.Stats.ItemUtil):GetOwnedAmount(data, { Type = "Currency", Currency = cost.Currency })
+	end)
+	owned = okOwned and tonumber(owned) or tonumber(type(data) == "table" and data[cost.Currency]) or 0
+	return owned >= (tonumber(cost.Amount) or 0)
+end
+
 activeStates.BGSI_Lite_IsQuestTaskDeferred = function(questData, taskIndex)
+	-- A hatch task for an egg the account can't afford is skipped (checked again each time).
+	local questTask = type(questData) == "table" and type(questData.Tasks) == "table" and questData.Tasks[taskIndex] or nil
+	local taskInfo = normalizeBountyTask(questTask)
+	if type(taskInfo) == "table" and string.find(string.lower(tostring(taskInfo.Type or taskInfo.type or "")), "hatch", 1, true)
+		and activeStates.BGSI_Lite_CanAffordEgg(getBountyEggName(questTask)) == false then
+		return true
+	end
 	local taskKey = activeStates.BGSI_Lite_GetQuestTaskKey(questData, taskIndex)
 	local stalledTask = activeStates.BGSI_Lite_StalledQuestTasks[taskKey]
 	if type(stalledTask) ~= "table" then
@@ -20950,6 +20986,7 @@ do
 									nil
 								),
 								christmas = activeStates.BGSI_Lite_XmasStatus,
+								secretBounty = activeStates.BGSI_Lite_GetSecretBounty and activeStates.BGSI_Lite_GetSecretBounty(),
 								-- Where the hatch schedule is, for the dashboard's Schedule page.
 								hatchSchedule = (function()
 									local status = activeStates.BGSI_Lite_HatchScheduleStatus
@@ -23015,6 +23052,27 @@ activeStates.BGSI_Lite_CleanupFullPetInventory = function()
 		activeStates.BGSI_Lite_ActivityDetail = { text = ("Deleted %d extra pets to free storage"):format(deleted), level = "collect", at = tick() }
 	end
 	return ok and deleted > 0
+end
+end
+do -- built into the gameTab module: core is at its size budget
+local bountyUtil
+activeStates.BGSI_Lite_GetSecretBounty = function()
+	local ok, bounty = pcall(function()
+		bountyUtil = bountyUtil or require(ReplicatedStorage.Shared.Utils.Stats.SecretBountyUtil)
+		return bountyUtil:Get()
+	end)
+	if not ok or type(bounty) ~= "table" or not bounty.Name then return nil end
+	local now = workspace:GetServerTimeNow()
+	local assetId = type(activeStates.BGSI_Lite_GetDashboardPetAssetId) == "function"
+		and activeStates.BGSI_Lite_GetDashboardPetAssetId({ Name = bounty.Name }, type(petRarityData) == "table" and petRarityData[bounty.Name] or nil)
+		or nil
+	return {
+		name = tostring(bounty.Name),
+		chance = tonumber(bounty.Chance),
+		egg = tostring(bounty.Egg or ""),
+		imageAssetId = assetId,
+		endsAt = (math.floor(now / 86400) + 1) * 86400, -- it changes once a day
+	}
 end
 end
 -- Picks whichever saved team's name best matches each category, e.g. a team named
