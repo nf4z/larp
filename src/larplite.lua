@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.12.4.3"
+activeStates.BGSI_Lite_ScriptVersion = "2026.12.4.4"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,13 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.12.4.4",
+		releasedAt = "December 4, 2026",
+		notes = {
+			{ title = "Pet auto delete", description = "Auto deletes Common to Epic and Tier 1-2 Legendaries; Tier 3 only above 50 and Supers never.", icon = "shield-check" },
+		},
+	},
 	{
 		version = "2026.12.4.3",
 		releasedAt = "December 4, 2026",
@@ -6080,7 +6087,7 @@ task.spawn(function()
 	end
 end)
 activeStates.BGSI_Lite_ApplyLowRarityEggAutoDelete = function()
-	if Config.autoDeleteLowRarityEggPets ~= true then
+	if Config.autoDeleteLowRarityEggPets ~= true and Config.autoInventoryCleanup ~= true then
 		return false
 	end
 	local playerData = profileStore:IsReady() and profileStore:Get() or nil
@@ -6107,11 +6114,19 @@ activeStates.BGSI_Lite_ApplyLowRarityEggAutoDelete = function()
 			seenPetNames[petName] = true
 			local petInfo = type(petRarityData) == "table" and petRarityData[petName] or nil
 			local rarity = activeStates.BGSI_Lite_ResolvePetRarity({ Name = petName }, petInfo)
+			-- Legendary tier comes from the game (Pets[name].Tier, set from egg chance).
+			local tier = type(petInfo) == "table" and tonumber(petInfo.Tier) or 1
+			local current = type(playerData.AutoDelete) == "table" and playerData.AutoDelete[petName] or nil
 			if
-				(rarity == "Common" or rarity == "Rare" or rarity == "Epic")
-				and (type(playerData.AutoDelete) ~= "table" or playerData.AutoDelete[petName] == nil)
+				(rarity == "Common" or rarity == "Unique" or rarity == "Rare" or rarity == "Epic"
+					or (rarity == "Legendary" and tier <= 2))
+				and current == nil
 			then
 				pcall(remoteEvent.FireServer, remoteEvent, "SetAutoDelete", petName, true)
+				changed = true
+				task.wait(0.08)
+			elseif rarity == "Legendary" and tier >= 3 and current == true then
+				pcall(remoteEvent.FireServer, remoteEvent, "SetAutoDelete", petName, false) -- never T3
 				changed = true
 				task.wait(0.08)
 			end
@@ -6129,7 +6144,7 @@ task.spawn(function()
 			currentAutoDeleteEgg = tostring(Config.selectedEgg or "")
 		end
 		if
-			Config.autoDeleteLowRarityEggPets
+			(Config.autoDeleteLowRarityEggPets or Config.autoInventoryCleanup)
 			and (
 				tostring(activeStates.BGSI_Lite_LastAutoDeleteEggName or "")
 					~= currentAutoDeleteEgg
@@ -16925,8 +16940,8 @@ do
 		end,
 	})
 	gameTab:AddToggle("AutoDeleteLowRarityEggPets", {
-		Title = "Auto Delete Common, Rare, Epic",
-		Description = "Enables the egg auto-delete list for Common, Rare, and Epic pets on the egg being hatched.",
+		Title = "Auto Delete Low Pets",
+		Description = "Auto deletes Common, Unique, Rare, Epic and Tier 1-2 Legendaries from the egg being hatched. Tier 3 and Supers are never selected.",
 		Default = Config.autoDeleteLowRarityEggPets ~= false,
 		Callback = function(isEnabled)
 			Config.autoDeleteLowRarityEggPets = isEnabled == true
@@ -23038,6 +23053,7 @@ do -- built into the gameTab module: core is at its size budget
 -- were never touched); normal pets keep the "minimum copies" setting. Equipped stacks are
 -- trimmed too but always keep at least one copy. While storage is full it runs every 5s.
 local VARIANT_KEEP = 20
+local T3_KEEP = 50 -- Tier 3 Legendaries are only trimmed above a stack of 50
 local RANKS = { Common = 1, Unique = 2, Rare = 3, Epic = 4, Legendary = 5 }
 local function cleanupInfo(pet)
 	if type(pet) ~= "table" or pet.Super == true or pet.IsSuper == true or pet.SuperLegendary == true then return nil end
@@ -23046,11 +23062,14 @@ local function cleanupInfo(pet)
 	local petInfo = type(petRarityData) == "table" and petRarityData[pet.Name] or nil
 	local rank = RANKS[activeStates.BGSI_Lite_ResolvePetRarity(pet, petInfo)]
 	if not rank then return nil end
+	if rank == RANKS.Legendary and (type(petInfo) == "table" and tonumber(petInfo.Tier) or 1) >= 3 then
+		rank = 6 -- Tier 3: its own group, kept at 50
+	end
 	local shiny = pet.Shiny == true or pet.IsShiny == true
 	local mythic = pet.Mythic == true or pet.IsMythic == true
 	local xl = pet.XL == true or pet.IsXL == true
 	local variant = (shiny and "S" or "") .. (mythic and "M" or "") .. (xl and "X" or "")
-	if variant ~= "" and rank < RANKS.Legendary then return nil end -- variants only for Legendary
+	if variant ~= "" and rank < RANKS.Legendary then return nil end -- variants only for Legendary+
 	return rank, variant
 end
 local function amountOf(pet)
@@ -23060,7 +23079,6 @@ activeStates.BGSI_Lite_CleanupFullPetInventory = function()
 	if Config.autoInventoryCleanup ~= true or activeStates.BGSI_Lite_PetInventoryCleanupActive then return false end
 	local playerData = profileStore:IsReady() and profileStore:Get() or nil
 	if type(playerData) ~= "table" or type(playerData.Pets) ~= "table" then return false end
-	local minimumCopies = math.max(2, math.floor(tonumber(Config.inventoryCleanupMinCopies) or 10))
 	local groups = {}
 	for _, pet in ipairs(playerData.Pets) do
 		local rank, variant = cleanupInfo(pet)
@@ -23070,7 +23088,7 @@ activeStates.BGSI_Lite_CleanupFullPetInventory = function()
 			local group = groups[key]
 			if not group then
 				group = { name = tostring(pet.Name), variant = variant, rank = rank, amount = 0, pets = {},
-					keep = variant ~= "" and math.max(minimumCopies, VARIANT_KEEP) or minimumCopies }
+					keep = rank == 6 and T3_KEEP or (variant ~= "" and VARIANT_KEEP) or 0 }
 				groups[key] = group
 			end
 			local amount = amountOf(pet)
