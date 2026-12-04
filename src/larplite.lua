@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.12.4.4"
+activeStates.BGSI_Lite_ScriptVersion = "2026.12.4.5"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,13 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.12.4.5",
+		releasedAt = "December 4, 2026",
+		notes = {
+			{ title = "Never idle when broke", description = "Accounts that can't afford their egg hatch the Infinity Egg until they can.", icon = "egg" },
+		},
+	},
 	{
 		version = "2026.12.4.4",
 		releasedAt = "December 4, 2026",
@@ -12497,6 +12504,7 @@ task.spawn(function()
 		if type(scriptStateEL) ~= "string" or scriptStateEL == "" then
 			continue
 		end
+		scriptStateEL = activeStates.BGSI_Lite_HatchableEgg and activeStates.BGSI_Lite_HatchableEgg(scriptStateEL) or scriptStateEL
 		if lastSelectedEgg ~= scriptStateEL then
 			lastSelectedEgg = scriptStateEL
 			lastAutoHatchTeleportAt = 0
@@ -22991,6 +22999,24 @@ local CURRENCY_STAT_KEY_BY_CATEGORY = {
 -- A pet's stats exactly as the game's pet tooltip shows them: PetUtil:GetStats(pet, data)
 -- applies the species stats, enchants (looter/bubbler), team-up and variant multipliers.
 -- Sent with each dashboard hatch so the site can show Bubbles/Coins/Gems etc.
+do -- built into the gameTab module: core is at its size budget
+	-- Out of the egg's currency (e.g. under 2,500 Candycanes for Starlight Egg): keep hatching
+	-- the Infinity Egg until the selected egg is affordable again, instead of standing idle.
+	-- Auto Refill Currency, when on, farms the currency instead.
+	local checkedEgg, checkedAt, checkedResult = nil, 0, nil
+	activeStates.BGSI_Lite_HatchableEgg = function(egg)
+		if Config.autoCurrencyRefill == true or activeStates.BGSI_Lite_CurrencyRefillActive then return egg end
+		if egg ~= checkedEgg or tick() - checkedAt >= 2 then
+			checkedEgg, checkedAt = egg, tick()
+			checkedResult = egg
+			if activeStates.BGSI_Lite_CanAffordEgg(egg) == false and activeStates.BGSI_Lite_CanAffordEgg("Infinity Egg") ~= false then
+				checkedResult = "Infinity Egg"
+			end
+		end
+		return checkedResult
+	end
+end
+
 do -- built into the gameTab module: core is at its size budget
 	-- "Hatch X <rarity> Pets" quests need an egg that can drop that rarity. Infinity Egg has
 	-- no Common pets, so those quests sat at 0. Prefer the selected egg, then Common Egg.
