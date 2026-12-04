@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 44 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 45 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 44 then
+if prior and prior.Starting and prior.Revision == 45 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 44, ScriptVersion = "v127", State = private}
+local runtime = {Starting = true, Revision = 45, ScriptVersion = "v128", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -645,14 +645,31 @@ do
         if introRunning or introSettings.enabled == false then return end
         introRunning = true
         task.spawn(function()
+            -- Pressing Play before the game (and its intro script) has finished loading skips
+            -- the intro's fade-out and leaves the screen black, which happened when the hub ran
+            -- from autoexec. So: wait for the game to load, press only once the button has been
+            -- showing for 1.5s, and give each press 2s to take effect.
+            if not game:IsLoaded() then game.Loaded:Wait() end
             local player = Players.LocalPlayer
             local playerGui = player and player:WaitForChild("PlayerGui", 30)
             local deadline, seen = os.clock() + 180, false
+            local shownSince, lastPress = nil, 0
             while playerGui and runtime.Active and introSettings.enabled ~= false and os.clock() < deadline do
                 local intro = playerGui:FindFirstChild("Intro")
                 if intro then
                     seen = true
-                    pcall(skipIntro, intro)
+                    local play = intro:FindFirstChild("Play")
+                    local graphics = intro:FindFirstChild("Graphics")
+                    local showing = intro.Enabled and ((play and play.Visible) or (graphics and graphics.Visible))
+                    if showing then
+                        shownSince = shownSince or os.clock()
+                        if os.clock() - shownSince >= 1.5 and os.clock() - lastPress >= 2 then
+                            lastPress = os.clock()
+                            pcall(skipIntro, intro)
+                        end
+                    else
+                        shownSince = nil
+                    end
                 elseif seen then
                     break -- the intro is gone
                 end
