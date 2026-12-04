@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 43 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 44 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 43 then
+if prior and prior.Starting and prior.Revision == 44 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 43, ScriptVersion = "v126", State = private}
+local runtime = {Starting = true, Revision = 44, ScriptVersion = "v127", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -11158,7 +11158,7 @@ local function getActiveQuests(filter)
         for _, quest in pairs(data.Quests) do
             if not quest.Claimed then
                 local name = quest.Id or ""
-                if name:find(filter) and not name:find("bubble") then
+                if name:find(filter) and (filter:find("bubble") or not name:find("bubble")) then
                     local task = quest.Tasks and quest.Tasks[1]
                     if task then
                         table.insert(quests, {
@@ -11463,10 +11463,11 @@ local function questLoop(filter)
             end
             
             if questToDo then
-                getgenv().ActivityStatus.current = "Doing Season Pass now..."
+                local passName = filter:find("bubble") and "Christmas Pass" or "Season Pass"
+                getgenv().ActivityStatus.current = "Doing " .. passName .. " now..."
                 getgenv().ActivityStatus.trigger = true
                 completeQuest(questToDo)
-                getgenv().ActivityStatus.current = "Season Pass done!"
+                getgenv().ActivityStatus.current = passName .. " done!"
                 getgenv().ActivityStatus.trigger = true
             else
                 getgenv().questActive = false
@@ -11476,6 +11477,8 @@ local function questLoop(filter)
         end
     end
 end
+
+private.QuestLoop = questLoop
 
 -- ======================================
 -- SEASON CLAIM FUNCTIONS
@@ -13770,6 +13773,56 @@ end
             toggle("Auto Collect Present Rain","Grabs every falling giftbox during present rain.","rain","rbxassetid://127782367173766")
             toggle("Auto Christmas Chest","Opens the Peppermint Chest whenever its cooldown is up.","chest","rbxassetid://135230153857529")
             toggle("Auto Christmas Upgrades","Buys Luck, Secret Luck and Infinity Luck upgrades with Gifts.","upgrades","rbxassetid://91505452244019")
+            -- Christmas Pass = the game's Challenge Pass (id "xmas"): quests "bubble-challenge-1..3"
+            -- unlock tiers. The quest runner sets questActive, so hatching and other farming
+            -- pause while it works on one.
+            tab:Section({Title="Christmas Pass"})
+            local passThread
+            local function setPass(on)
+                if on and not passThread and private.QuestLoop then
+                    passThread=task.spawn(private.QuestLoop("^bubble%-challenge"))
+                elseif not on and passThread then
+                    pcall(task.cancel,passThread);passThread=nil
+                    getgenv().questActive=false;getgenv().questEgg=nil
+                end
+            end
+            tab:Toggle({Title="Auto Christmas Pass Quests",Desc="Does the Christmas Pass quests. Hatching and other farming pause while it works on one.",Icon="rbxassetid://107472863957634",
+                Value=config.pass==true,Callback=function(value)config.pass=value==true;saveHubSettings();setPass(config.pass)end})
+            toggle("Auto Claim Christmas Pass","Claims every unlocked Christmas Pass tier whenever one is ready.","passClaim","rbxassetid://107472863957634")
+            toggle("Auto Restart Christmas Pass (Gems)","When all 15 tiers are claimed, restarts the pass with Gems only (never Robux), if you can afford it.","passReset","rbxassetid://122003296498191")
+            if config.pass==true then task.delay(2,function() setPass(true) end) end
+            local passData,passItemUtil
+            pcall(function() passData=require(storage.Shared.Data.ChallengePass) end)
+            pcall(function() passItemUtil=require(storage.Shared.Utils.Stats.ItemUtil) end)
+            local function claimed(state,tier) return table.find(type(state.Claimed)=="table" and state.Claimed or {},tier)~=nil end
+            task.spawn(function()
+                while runtime.Active~=false do
+                    pcall(function()
+                        local data=Profile:Get()
+                        local state=data and data.ChallengePass
+                        if type(state)~="table" or not passData then return end
+                        local final=tonumber(passData.FinalTier) or 15
+                        local tier=tonumber(passData:GetTier(tonumber(state.Points) or 0)) or 0
+                        -- Claim All only when a reached tier is still unclaimed.
+                        if config.passClaim==true then
+                            for t=1,math.min(tier,final) do
+                                if not claimed(state,t) then pcall(event.FireServer,event,"ChallengePassClaimAll");break end
+                            end
+                        end
+                        -- Restart with Gems: the remote is the pass window's Gem reset (Robux resets
+                        -- go through a purchase prompt, which this never opens).
+                        if config.passReset==true and #(type(state.Claimed)=="table" and state.Claimed or {})>=final then
+                            local cost=passData:GetResetCost(tonumber(state.GemResets) or 0)
+                            local okAfford,canAfford=pcall(passItemUtil.CanAfford,passItemUtil,data,cost)
+                            if type(cost)=="table" and cost.Currency=="Gems" and okAfford and canAfford then
+                                pcall(event.FireServer,event,"ChallengePassReset")
+                                say("Restarted the Christmas Pass with Gems.")
+                            end
+                        end
+                    end)
+                    task.wait(10)
+                end
+            end)
             local status=tab:Paragraph({Title="Christmas Status",Desc="Turn on a feature above."})
             local function say(text) pcall(function() status:SetDesc(text) end) end
 
