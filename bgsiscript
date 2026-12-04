@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 46 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 47 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 46 then
+if prior and prior.Starting and prior.Revision == 47 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 46, ScriptVersion = "v129", State = private}
+local runtime = {Starting = true, Revision = 47, ScriptVersion = "v130", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -14793,9 +14793,9 @@ end
         if not ok then WindUI:ModuleFailed("Guilds: "..tostring(err)) end
     end
 
-    -- Site dashboard (dash.robloxarchive.com). Only these accounts report; they use the
-    -- dashboard key larp already saved on this PC (or getgenv().LarpliteKey). The site
-    -- shows them under its "bgsi" switch. Settings and commands stay in the hub.
+    -- Site dashboard (dash.robloxarchive.com). Only these accounts report. No key is kept
+    -- here (this file is public): the site files them under the dashboard of their larp
+    -- connection key. The site shows them under its "bgsi" switch.
     do
         local ok, reason = pcall(function()
             local DASHBOARD_ACCOUNTS = {
@@ -14923,7 +14923,7 @@ end
                 while runtime.Active and actualGlobals._BGSI_TestHub == runtime do
                     local key = dashboardKey()
                     local profile = data()
-                    if key and profile then
+                    if profile then
                         local rate = hatchRate(profile)
                         local hatching = os.clock() - lastHatchAt < 15 or rate > 0
                         local sentHatches = #pendingHatches
@@ -14957,7 +14957,8 @@ end
                             local host = HOSTS[hostIndex]
                             local good, response = pcall(send, {
                                 Url = host .. "/api/v1/heartbeat", Method = "POST",
-                                Headers = {["Content-Type"] = "application/json", ["Authorization"] = "Bearer " .. key, ["X-Larplite-Protocol"] = "2"},
+                                Headers = key and {["Content-Type"] = "application/json", ["Authorization"] = "Bearer " .. key, ["X-Larplite-Protocol"] = "2"}
+                                    or {["Content-Type"] = "application/json", ["X-Bgsiscript"] = "1", ["X-Larplite-Protocol"] = "2"},
                                 Body = encoded,
                             })
                             local status = good and type(response) == "table" and tonumber(response.StatusCode or response.Status or response.status_code) or 0
@@ -14977,7 +14978,7 @@ end
                             interval = 30
                         end
                     end
-                    task.wait(key and interval or 30)
+                    task.wait(interval)
                 end
             end)
         end)
