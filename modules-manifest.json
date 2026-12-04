@@ -1,14 +1,14 @@
 {
-  "version": "2026.12.3.3",
+  "version": "2026.12.4.1",
   "modules": {
     "core": {
-      "path": "modules/core/0ef7635cc9026bc312fa.lua",
-      "bytes": 488978,
+      "path": "modules/core/5b9be90ef94fea30ca54.lua",
+      "bytes": 489743,
       "blocks": 22
     },
     "changelog": {
-      "path": "modules/changelog/c226dede44c4793c000c.lua",
-      "bytes": 89944,
+      "path": "modules/changelog/1f574b7137dac9c34a76.lua",
+      "bytes": 90204,
       "blocks": 1
     },
     "main": {
@@ -32,8 +32,8 @@
       "blocks": 3
     },
     "halloween": {
-      "path": "modules/halloween/c18f3d14962f4cc9ceda.lua",
-      "bytes": 18900,
+      "path": "modules/halloween/598e6fb2a0ca0e0c9de4.lua",
+      "bytes": 20120,
       "blocks": 2
     },
     "comp": {
@@ -72,8 +72,8 @@
       "blocks": 3
     },
     "quests": {
-      "path": "modules/quests/360d1f4d50e5c575da7e.lua",
-      "bytes": 19977,
+      "path": "modules/quests/f155291ffb7727ce80c8.lua",
+      "bytes": 18790,
       "blocks": 2
     },
     "guilds": {

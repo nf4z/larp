@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.12.3.3"
+activeStates.BGSI_Lite_ScriptVersion = "2026.12.4.1"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,13 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.12.4.1",
+		releasedAt = "December 4, 2026",
+		notes = {
+			{ title = "Christmas Pass", description = "Auto quests, claim and Gem-only restart are in the Christmas tab; restarts wait until every tier is claimed.", icon = "gift" },
+		},
+	},
 	{
 		version = "2026.12.3.3",
 		releasedAt = "December 3, 2026",
@@ -13467,6 +13474,28 @@ do
 	addToggle("AutoXmasPresentRain", "autoXmasPresentRain", "Auto Collect Present Rain", "Grabs every falling giftbox during present rain.")
 	addToggle("AutoXmasChest", "autoXmasChest", "Auto Christmas Chest", "Opens the Peppermint Chest whenever its cooldown is up.")
 	addToggle("AutoXmasUpgrades", "autoXmasUpgrades", "Auto Christmas Upgrades", "Buys Luck, Secret Luck and Infinity Luck upgrades with Gifts.")
+	-- Christmas Pass: the game's Challenge Pass (id "xmas", quests bubble-challenge-1..3).
+	-- While it works on a quest, normal hatching and other automation pause.
+	christmasTab:AddSection("Christmas Pass")
+	christmasTab:AddToggle("AutoChallengePassQuests", {
+		Title = "Auto Christmas Pass Quests",
+		Description = "Does the Christmas Pass quests. Hatching and other automation pause while it works on one.",
+		Default = Config.autoChallengePassQuests == true,
+		Callback = function(isEnabled)
+			Config.autoChallengePassQuests = isEnabled == true
+			activeStates.BGSI_Lite_LastQuestAutomationAt = tick()
+			if Config.autoChallengePassQuests then
+				activeStates.BGSI_Lite_ChallengePassActive = true
+				pauseNormalAutomation()
+			else
+				activeStates.BGSI_Lite_ChallengePassActive = false
+				resumeNormalAutomation()
+			end
+			saveConfig()
+		end,
+	})
+	addToggle("AutoClaimChallengePassRewards", "autoClaimChallengePassRewards", "Auto Claim Christmas Pass", "Claims every unlocked tier whenever one is ready.")
+	addToggle("AutoResetChallengePass", "autoResetChallengePass", "Auto Restart Christmas Pass (Gems)", "When all 15 tiers are claimed, restarts the pass with Gems only (never Robux), if you can afford it.")
 	christmasTab:AddSection("Christmas Shops")
 	addToggle("AutoXmasCandyShop", "autoXmasCandyShop", "Auto Buy Candycane Shop", "Buys what's picked below (everything if nothing is picked).")
 	local shopPickers = {}
@@ -24617,42 +24646,6 @@ do
 			saveConfig()
 		end,
 	})
-	scriptStateUC:AddSection("Challenge Pass")
-	scriptStateUC:AddToggle("AutoChallengePassQuests", {
-		Title = "Auto Bubble Challenge Pass",
-		Default = Config.autoChallengePassQuests,
-		Callback = function(isEnabled)
-			Config.autoChallengePassQuests = isEnabled == true
-			activeStates.BGSI_Lite_LastQuestAutomationAt = tick()
-			if Config.autoChallengePassQuests then
-				activeStates.BGSI_Lite_ChallengePassActive = true
-				pauseNormalAutomation()
-				task.spawn(function()
-					teleportToCFrame(CFrame.new(78, 9, -110))
-				end)
-			else
-				activeStates.BGSI_Lite_ChallengePassActive = false
-				resumeNormalAutomation()
-			end
-			saveConfig()
-		end,
-	})
-	scriptStateUC:AddToggle("AutoClaimChallengePassRewards", {
-		Title = "Auto Claim Challenge Pass Rewards",
-		Default = Config.autoClaimChallengePassRewards,
-		Callback = function(isEnabled)
-			Config.autoClaimChallengePassRewards = isEnabled == true
-			saveConfig()
-		end,
-	})
-	scriptStateUC:AddToggle("AutoResetChallengePass", {
-		Title = "Auto Gem Reset Challenge Pass",
-		Default = Config.autoResetChallengePass,
-		Callback = function(isEnabled)
-			Config.autoResetChallengePass = isEnabled == true
-			saveConfig()
-		end,
-	})
 	scriptStateUC:AddSection("Season Pass")
 	scriptStateUC:AddToggle("AutoDailyHourly", {
 		Title = "Auto Season Pass Quests (daily/hourly)",
@@ -25119,11 +25112,20 @@ activeStates.FireChallengePassAction = function(actionName, ...)
 end
 
 activeStates.ClaimChallengePassRewards = function()
-	activeStates.FireChallengePassAction("ChallengePassClaimAll")
-	activeStates.FireChallengePassAction("ChallengePassClaimReward")
-	for rewardIndex = 1, 25 do
-		activeStates.FireChallengePassAction("ChallengePassClaimReward", rewardIndex)
+	local playerData = profileStore:IsReady() and profileStore:Get() or nil
+	local state = type(playerData) == "table" and playerData.ChallengePass or nil
+	local passModule = activeStates.GetChallengePassModule()
+	if type(state) ~= "table" or not passModule then return false end
+	local final = tonumber(passModule.FinalTier) or 15
+	local okTier, tier = pcall(passModule.GetTier, passModule, tonumber(state.Points) or 0)
+	local claimedList = type(state.Claimed) == "table" and state.Claimed or {}
+	for t = 1, math.min(okTier and tonumber(tier) or 0, final) do
+		if not table.find(claimedList, t) then
+			activeStates.FireChallengePassAction("ChallengePassClaimAll")
+			return true
+		end
 	end
+	return false
 end
 
 activeStates.TryResetChallengePass = function(forceAttempt)
@@ -25173,6 +25175,10 @@ activeStates.ShouldResetChallengePass = function()
 	if currentTier < finalTier then
 		return false
 	end
+	-- Every tier claimed first, so a reset never throws rewards away.
+	if #(type(challengePassData.Claimed) == "table" and challengePassData.Claimed or {}) < finalTier then
+		return false
+	end
 	if
 		challengePassModule
 		and type(challengePassModule.GetResetCost) == "function"
@@ -25182,6 +25188,9 @@ activeStates.ShouldResetChallengePass = function()
 		local ok, resetCost = pcall(function()
 			return challengePassModule:GetResetCost(tonumber(challengePassData.GemResets) or 0)
 		end)
+		if ok and type(resetCost) == "table" and resetCost.Currency ~= "Gems" then
+			return false -- Gems only
+		end
 		if ok and type(resetCost) == "table" then
 			local canAffordOk, canAfford = pcall(function()
 				return itemUtil:CanAfford(playerData, resetCost)
@@ -25251,7 +25260,7 @@ task.spawn(function()
 					pcall(activeStates.ClaimChallengePassRewards)
 				end
 				if Config.autoResetChallengePass then
-					activeStates.TryResetChallengePass(true)
+					activeStates.TryResetChallengePass(false)
 				end
 			end
 			activeStates.BGSI_Lite_ChallengePassActive = false
