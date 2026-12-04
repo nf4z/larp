@@ -1,4 +1,4 @@
--- LarpLite modular loader. BGSI_Lite_ScriptVersion = "2026.12.4.2"
+-- LarpLite modular loader. BGSI_Lite_ScriptVersion = "2026.12.4.3"
 -- Defaults are lower priority than saved settings. Config is an explicit override.
 local supplied = ...
 local globalEnv = (getgenv and getgenv()) or _G
@@ -19,8 +19,8 @@ end
 local options = copy(type(supplied) == "table" and supplied or globalEnv._1rzHubLiteLoaderOptions or {})
 local baseURL = "https://raw.githubusercontent.com/nf4z/larp/main/"
 local modules = {
-	["core"] = { path = "modules/core/f731f4dbdb51fb7bead1.lua", bytes = 489911, blocks = 22 },
-	["changelog"] = { path = "modules/changelog/284e2aabb20364a79194.lua", bytes = 90436, blocks = 1 },
+	["core"] = { path = "modules/core/8ca08713e6877e7819e7.lua", bytes = 490122, blocks = 22 },
+	["changelog"] = { path = "modules/changelog/679606e633e17ecf41f1.lua", bytes = 90680, blocks = 1 },
 	["main"] = { path = "modules/main/b41a8407a052e9f22b40.lua", bytes = 1437, blocks = 3 },
 	["stats"] = { path = "modules/stats/a60bb4c7f6ec0a8fe5ef.lua", bytes = 6510, blocks = 2 },
 	["server"] = { path = "modules/server/a04438ac59767b371ae6.lua", bytes = 17503, blocks = 2 },
@@ -254,4 +254,4 @@ end
 bootNote("started")
 -- Drop manifest and initialization closures; running features retain their own closures.
 discard()
-return { Version = "2026.12.4.2" }
+return { Version = "2026.12.4.3" }

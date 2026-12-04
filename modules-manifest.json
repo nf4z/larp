@@ -1,14 +1,14 @@
 {
-  "version": "2026.12.4.2",
+  "version": "2026.12.4.3",
   "modules": {
     "core": {
-      "path": "modules/core/f731f4dbdb51fb7bead1.lua",
-      "bytes": 489911,
+      "path": "modules/core/8ca08713e6877e7819e7.lua",
+      "bytes": 490122,
       "blocks": 22
     },
     "changelog": {
-      "path": "modules/changelog/284e2aabb20364a79194.lua",
-      "bytes": 90436,
+      "path": "modules/changelog/679606e633e17ecf41f1.lua",
+      "bytes": 90680,
       "blocks": 1
     },
     "main": {

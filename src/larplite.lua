@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.12.4.2"
+activeStates.BGSI_Lite_ScriptVersion = "2026.12.4.3"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,13 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.12.4.3",
+		releasedAt = "December 4, 2026",
+		notes = {
+			{ title = "Christmas Pass stays on", description = "Slow Christmas Pass quests keep rotating instead of falling back to the normal egg.", icon = "gift" },
+		},
+	},
 	{
 		version = "2026.12.4.2",
 		releasedAt = "December 4, 2026",
@@ -7067,10 +7074,14 @@ activeStates.BGSI_Lite_RecordQuestProgress = function(watchState, questData, tas
 		return watchState, false
 	end
 	local taskKey = activeStates.BGSI_Lite_GetQuestTaskKey(questData, taskIndex)
-	activeStates.BGSI_Lite_StalledQuestTasks[taskKey] = {
-		Progress = progress,
-		RetryAt = tick() + activeStates.BGSI_Lite_QuestStallRetryDelay,
-	}
+	-- Christmas Pass tasks move on to the next pass task but are never parked, so slow
+	-- ones (rare drops) don't send the account back to its normal egg.
+	if not taskKey:find("^bubble%-challenge") then
+		activeStates.BGSI_Lite_StalledQuestTasks[taskKey] = {
+			Progress = progress,
+			RetryAt = tick() + activeStates.BGSI_Lite_QuestStallRetryDelay,
+		}
+	end
 	activeStates.BGSI_Lite_SetActiveQuest(questData, taskIndex, progress, "stalled")
 	if string.find(string.lower(taskKey), "gem-genie", 1, true) then
 		pcall(function()
