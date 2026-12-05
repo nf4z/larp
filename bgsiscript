@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 47 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 48 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 47 then
+if prior and prior.Starting and prior.Revision == 48 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 47, ScriptVersion = "v130", State = private}
+local runtime = {Starting = true, Revision = 48, ScriptVersion = "v131", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -6962,10 +6962,10 @@ local currentBountyPet = "Unknown"
 local currentBountyEgg = "Unknown"
 local currentBountyChance = "Unknown"
 
-local corruptShadowEnabled = eggSettings.autoCorruptShadow or false
+local corruptShadowEnabled = false -- Corrupt Shadow Rift toggle was removed
 local overlordEnabled = eggSettings.autoOverlord or false
 local fourXEnabled = eggSettings.auto4x or false
-local shadowEnabled = eggSettings.autoShadow or false
+local shadowEnabled = false -- Shadow Rift toggle was removed
 local doodleEnabled = false -- Doodle Rift ended; the toggle was removed
 local autoHatchEnabled = eggSettings.autoHatch or false
 local spamEEnabled = eggSettings.autoSpamE or false
@@ -7256,54 +7256,8 @@ end
 EggsTab:Section({ Title = "------- Special Eggs -------" })
 
 EggsTab:Toggle({
-    Title = "Auto CorruptShadow Rift",
-    Desc = "Priority 2 — Hatching Dark Rift Egg (waits while an Admin Abuse / 4x egg is up)",
-    Value = corruptShadowEnabled,
-    Callback = function(v)
-        corruptShadowEnabled = v
-        eggSettings.autoCorruptShadow = v
-        getgenv().HubSettings.eggs = eggSettings
-        saveHubSettings()
-        if v then
-            corruptShadowThread = task.spawn(function()
-                while corruptShadowEnabled do
-                    if isRiftExists("corruptshadow-rift") and not luckEggUp() then
-                        getgenv().questActive = true
-                        getgenv().questEgg = "Dark Rift Egg"
-                        getgenv().ActivityStatus.current = "Doing CorruptShadow Rift right now"
-                        getgenv().ActivityStatus.trigger = true
-                        teleportToRiftSafely("corruptshadow-rift")
-                        lastTeleportTime = tick()
-                        task.wait(0.3)
-                        while corruptShadowEnabled and isRiftExists("corruptshadow-rift") and not luckEggUp() do
-                            getgenv().questActive = true
-                            getgenv().questEgg = "Dark Rift Egg"
-                            if tick() - lastTeleportTime >= 3 then
-                                teleportToRiftSafely("corruptshadow-rift")
-                                lastTeleportTime = tick()
-                            end
-                            pcall(function() Remote:FireServer("HatchEgg", "Dark Rift Egg", HATCH_AMOUNT) end)
-                            task.wait(0.05)
-                        end
-                        getgenv().ActivityStatus.current = "Finished CorruptShadow Rift"
-                        getgenv().ActivityStatus.trigger = true
-                        getgenv().questActive = false
-                        getgenv().questEgg = nil
-                    end
-                    task.wait(1)
-                end
-            end)
-        else
-            if corruptShadowThread then task.cancel(corruptShadowThread) end
-            getgenv().questActive = false
-            getgenv().questEgg = nil
-        end
-    end,
-})
-
-EggsTab:Toggle({
-    Title = "Auto Admin Abuse / 4x Egg",
-    Desc = "Priority 1 — Hatches the summoned luck egg (Admin Abuse, 4x, 5x...) the moment it spawns",
+    Title = "Auto 5x Egg",
+    Desc = "Hatches the summoned 5x luck egg the moment it spawns",
     Value = fourXEnabled,
     Callback = function(v)
         fourXEnabled = v
@@ -7342,7 +7296,7 @@ EggsTab:Toggle({
                             task.wait(0.05)
                         else
                             if current4x then
-                                getgenv().ActivityStatus.current = "Finished Admin Abuse / 4x Egg"
+                                getgenv().ActivityStatus.current = "Finished 5x Egg"
                                 getgenv().ActivityStatus.trigger = true
                                 getgenv().questActive = false
                                 getgenv().questEgg = nil
@@ -7358,53 +7312,6 @@ EggsTab:Toggle({
             end)
         else
             if fourXThread then task.cancel(fourXThread) end
-            getgenv().questActive = false
-            getgenv().questEgg = nil
-        end
-    end,
-})
-
-EggsTab:Toggle({
-    Title = "Auto Shadow Rift",
-    Desc = "Priority 4 — Hatching Dark Rift Egg",
-    Value = shadowEnabled,
-    Callback = function(v)
-        shadowEnabled = v
-        eggSettings.autoShadow = v
-        getgenv().HubSettings.eggs = eggSettings
-        saveHubSettings()
-        if v then
-            shadowThread = task.spawn(function()
-                while shadowEnabled do
-                    local fourXExists = luckEggUp()
-                    if isRiftExists("shadow-rift") and not isRiftExists("corruptshadow-rift") and not fourXExists then
-                        getgenv().questActive = true
-                        getgenv().questEgg = "Dark Rift Egg"
-                        getgenv().ActivityStatus.current = "Doing Shadow Rift right now"
-                        getgenv().ActivityStatus.trigger = true
-                        teleportToRiftSafely("shadow-rift")
-                        lastTeleportTime = tick()
-                        task.wait(0.3)
-                        while shadowEnabled and isRiftExists("shadow-rift") do
-                            getgenv().questActive = true
-                            getgenv().questEgg = "Dark Rift Egg"
-                            if tick() - lastTeleportTime >= 3 then
-                                teleportToRiftSafely("shadow-rift")
-                                lastTeleportTime = tick()
-                            end
-                            pcall(function() Remote:FireServer("HatchEgg", "Dark Rift Egg", HATCH_AMOUNT) end)
-                            task.wait(0.05)
-                        end
-                        getgenv().ActivityStatus.current = "Finished Shadow Rift"
-                        getgenv().ActivityStatus.trigger = true
-                        getgenv().questActive = false
-                        getgenv().questEgg = nil
-                    end
-                    task.wait(1)
-                end
-            end)
-        else
-            if shadowThread then task.cancel(shadowThread) end
             getgenv().questActive = false
             getgenv().questEgg = nil
         end
@@ -7822,37 +7729,6 @@ EggsTab:Toggle({
 task.spawn(function()
     task.wait(1.5)
     
-    if corruptShadowEnabled then
-        corruptShadowThread = task.spawn(function()
-            while corruptShadowEnabled do
-                if isRiftExists("corruptshadow-rift") and not luckEggUp() then
-                    getgenv().questActive = true
-                    getgenv().questEgg = "Dark Rift Egg"
-                    getgenv().ActivityStatus.current = "Doing CorruptShadow Rift right now"
-                    getgenv().ActivityStatus.trigger = true
-                    teleportToRiftSafely("corruptshadow-rift")
-                    lastTeleportTime = tick()
-                    task.wait(0.3)
-                    while corruptShadowEnabled and isRiftExists("corruptshadow-rift") and not luckEggUp() do
-                        getgenv().questActive = true
-                        getgenv().questEgg = "Dark Rift Egg"
-                        if tick() - lastTeleportTime >= 3 then
-                            teleportToRiftSafely("corruptshadow-rift")
-                            lastTeleportTime = tick()
-                        end
-                        pcall(function() Remote:FireServer("HatchEgg", "Dark Rift Egg", HATCH_AMOUNT) end)
-                        task.wait(0.05)
-                    end
-                    getgenv().ActivityStatus.current = "Finished CorruptShadow Rift"
-                    getgenv().ActivityStatus.trigger = true
-                    getgenv().questActive = false
-                    getgenv().questEgg = nil
-                end
-                task.wait(1)
-            end
-        end)
-    end
-    
     if fourXEnabled then
         fourXThread = task.spawn(function()
             local current4x = nil
@@ -7885,7 +7761,7 @@ task.spawn(function()
                         task.wait(0.05)
                     else
                         if current4x then
-                            getgenv().ActivityStatus.current = "Finished Admin Abuse / 4x Egg"
+                            getgenv().ActivityStatus.current = "Finished 5x Egg"
                             getgenv().ActivityStatus.trigger = true
                             getgenv().questActive = false
                             getgenv().questEgg = nil
@@ -7901,37 +7777,6 @@ task.spawn(function()
         end)
     end
     
-    if shadowEnabled then
-        shadowThread = task.spawn(function()
-            while shadowEnabled do
-                local fourXExists = luckEggUp()
-                if isRiftExists("shadow-rift") and not isRiftExists("corruptshadow-rift") and not fourXExists then
-                    getgenv().questActive = true
-                    getgenv().questEgg = "Dark Rift Egg"
-                    getgenv().ActivityStatus.current = "Doing Shadow Rift right now"
-                    getgenv().ActivityStatus.trigger = true
-                    teleportToRiftSafely("shadow-rift")
-                    lastTeleportTime = tick()
-                    task.wait(0.3)
-                    while shadowEnabled and isRiftExists("shadow-rift") do
-                        getgenv().questActive = true
-                        getgenv().questEgg = "Dark Rift Egg"
-                        if tick() - lastTeleportTime >= 3 then
-                            teleportToRiftSafely("shadow-rift")
-                            lastTeleportTime = tick()
-                        end
-                        pcall(function() Remote:FireServer("HatchEgg", "Dark Rift Egg", HATCH_AMOUNT) end)
-                        task.wait(0.05)
-                    end
-                    getgenv().ActivityStatus.current = "Finished Shadow Rift"
-                    getgenv().ActivityStatus.trigger = true
-                    getgenv().questActive = false
-                    getgenv().questEgg = nil
-                end
-                task.wait(1)
-            end
-        end)
-    end
     
     if autoHatchEnabled then
         autoHatchThread = task.spawn(function()
@@ -12763,14 +12608,57 @@ local function getChanceDisplay(chance)
     return "Unknown"
 end
 
+-- The account's rarest hatch ever, read from the game's index: profile.Discovered maps
+-- "Super XL Shiny Mythic <Pet>" (PetUtil:GetName) to how many were hatched, and
+-- PetUtil:GetChance gives that variant's odds. Pets with no egg chance are skipped.
+runtime.BestEverHatch = runtime.BestEverHatch or (function()
+    local storage = game:GetService("ReplicatedStorage")
+    local okProfile, Profile = pcall(require, storage.Client.Framework.Services.LocalData)
+    local okUtil, PetUtil = pcall(require, storage.Shared.Utils.Stats.PetUtil)
+    local okPets, Pets = pcall(require, storage.Shared.Data.Pets)
+    local cached, cachedAt = nil, -math.huge
+    return function()
+        if os.clock() - cachedAt < 10 then return cached end
+        cachedAt = os.clock()
+        if not (okProfile and okUtil and okPets) then return cached end
+        local okData, data = pcall(function() return Profile:Get() end)
+        local discovered = okData and type(data) == "table" and data.Discovered
+        if type(discovered) ~= "table" then return cached end
+        local best
+        for key, count in pairs(discovered) do
+            if (tonumber(count) or 0) > 0 and type(key) == "string" then
+                local pet, rest = {}, key
+                for _, flag in ipairs({"Super", "XL", "Shiny", "Mythic"}) do
+                    if type(Pets[rest]) ~= "table" and rest:sub(1, #flag + 1) == flag .. " " then
+                        pet[flag] = true
+                        rest = rest:sub(#flag + 2)
+                    end
+                end
+                pet.Name = rest
+                local info = Pets[rest]
+                if type(info) == "table" and tonumber(info.Chance) then
+                    local okChance, chance = pcall(PetUtil.GetChance, PetUtil, pet)
+                    chance = okChance and tonumber(chance)
+                    if chance and chance > 0 and (not best or chance < best.Chance) then
+                        best = {Name = key, Chance = chance, OneIn = 100 / chance, Count = tonumber(count),
+                            Rarity = info.Rarity, Super = pet.Super == true}
+                    end
+                end
+            end
+        end
+        cached = best or cached
+        return cached
+    end
+end)()
+
 local function checkForBestHatch()
-    local top = runtime.SessionHatches and runtime.SessionHatches.Top[1]
+    local best = runtime.BestEverHatch()
     local display = "Best Hatch: None\nOdds: N/A"
-    if top then
-        local oneIn = top.OneIn
-        local odds = oneIn >= 1e9 and string.format("%.1fB", oneIn / 1e9) or oneIn >= 1e6 and string.format("%.1fM", oneIn / 1e6)
-            or oneIn >= 1e3 and string.format("%.1fK", oneIn / 1e3) or string.format("%.0f", oneIn)
-        display = "Best Hatch: " .. top.Variant .. top.Name .. "\nOdds: 1/" .. odds
+    if best then
+        local oneIn = best.OneIn
+        local odds = oneIn >= 1e12 and string.format("%.1fT", oneIn / 1e12) or oneIn >= 1e9 and string.format("%.1fB", oneIn / 1e9)
+            or oneIn >= 1e6 and string.format("%.1fM", oneIn / 1e6) or oneIn >= 1e3 and string.format("%.1fK", oneIn / 1e3) or string.format("%.0f", oneIn)
+        display = "Best Hatch: " .. best.Name .. "\nOdds: 1/" .. odds
     end
     if display ~= bestHatchDisplay then
         bestHatchDisplay = display
@@ -13499,6 +13387,8 @@ end
             tab:Section({Title="All Time"})
             local eggsCard=tab:Paragraph({Title="Eggs Hatched",Desc="Loading...",Icon="rbxassetid://104145017008309"})
             local bubblesCard=tab:Paragraph({Title="Bubbles Blown",Desc="Loading...",Icon="rbxassetid://139415836850114"})
+            tab:Section({Title="Best Hatch Ever"})
+            local bestEverCard=tab:Paragraph({Title="Reading your index...",Desc="Your rarest hatch on this account."})
             tab:Section({Title="Top Hatches This Session"})
             local rows={}
             for index=1,5 do rows[index]=tab:Paragraph({Title="#"..index.."  -",Desc="Waiting for a Secret or rarer hatch."}) end
@@ -13521,6 +13411,15 @@ end
                         rows[index]:SetDesc("Waiting for a Secret or rarer hatch.")
                         if rows[index].ShownIcon then rows[index].ShownIcon=nil;rows[index]:SetIcon(nil) end
                     end
+                end
+                local best=runtime.BestEverHatch and runtime.BestEverHatch()
+                if best then
+                    bestEverCard:SetTitle(best.Name)
+                    bestEverCard:SetDesc("1 in "..short(best.OneIn).."  |  "..tostring(best.Rarity or "?").."  |  hatched "..commas(best.Count or 1).."x")
+                    local icon=rarityIcons[best.Super and "Super" or tostring(best.Rarity)]
+                    if bestEverCard.ShownIcon~=icon then bestEverCard.ShownIcon=icon;bestEverCard:SetIcon(icon) end
+                else
+                    bestEverCard:SetTitle("None yet");bestEverCard:SetDesc("Your index has no hatched egg pets.")
                 end
                 local hatches=stat("Hatches")
                 local bubbles=stat("Bubbles")
