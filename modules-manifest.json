@@ -1,9 +1,9 @@
 {
-  "version": "2026.12.4.7",
+  "version": "2026.12.5.1",
   "modules": {
     "core": {
-      "path": "modules/core/b15e16f5f4a82a3af60a.lua",
-      "bytes": 490778,
+      "path": "modules/core/61d40d745a354a73840b.lua",
+      "bytes": 491150,
       "blocks": 22
     },
     "changelog": {
@@ -42,8 +42,8 @@
       "blocks": 2
     },
     "event": {
-      "path": "modules/event/402e630e2e462d98adc9.lua",
-      "bytes": 4526,
+      "path": "modules/event/c4a28aa8e78cfb1e0865.lua",
+      "bytes": 6374,
       "blocks": 2
     },
     "chests": {
@@ -432,6 +432,7 @@
     "scanNotificationInProgress",
     "teleportOffsetY",
     "lastFiredForNextEggOpenAt",
+    "isPassiveBountyTask",
     "gemShopSlots",
     "gemReserveThreshold",
     "scriptStateAAN",
@@ -512,5 +513,5 @@
     "buildSimulatedHatchPayload",
     "autoUpdateReloadQueued"
   ],
-  "statements": 588
+  "statements": 589
 }

@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.12.4.7"
+activeStates.BGSI_Lite_ScriptVersion = "2026.12.5.1"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -3298,6 +3298,7 @@ local defaultConfig = {
 	autoGlobalIncentive = false,
 	autoClaimGlobalIncentive = false,
 	autoClosePopups = true,
+	autoAdventCalendarClaim = false,
 	AutoPurchaseEvents = false,
 	PriorityEvents = {
 		"Luck Event",
@@ -7253,6 +7254,11 @@ function getBountyTaskType(scriptStateADT)
 	return string.lower(tostring(scriptStateADT.Type or scriptStateADT.type or ""))
 end
 
+-- Playtime objectives advance on their own. They must not enter an action worker.
+local function isPassiveBountyTask(scriptStateADT)
+	return getBountyTaskType(scriptStateADT) == "playtime"
+end
+
 activeStates.BGSI_Lite_GetBountyTaskSearchText = function(scriptStateTask, seenTasks, depth)
 	scriptStateTask = normalizeBountyTask(scriptStateTask)
 	if type(scriptStateTask) ~= "table" then
@@ -9118,6 +9124,10 @@ activeStates.BGSI_Lite_RunQuestTask = function(getQuest, taskIndex, fallbackRequ
 	if questData.Completed == true or questTask.Completed == true or progress >= requirement then
 		activeStates.BGSI_Lite_ClearActiveQuest(questData, taskIndex)
 		return false, "Completed"
+	end
+	if isPassiveBountyTask(questTask) then
+		activeStates.BGSI_Lite_ClearActiveQuest(questData, taskIndex)
+		return false, "Passive"
 	end
 	if activeStates.BGSI_Lite_ShouldSkipTicketOrPearlQuest(questTask) then
 		return false, "Skipped"
@@ -13928,6 +13938,49 @@ do
 end
 do
 	scriptStateCZ:AddSection("Event Board")
+	local function startAutoAdventCalendarClaim()
+		if activeStates.BGSI_Lite_AdventClaimWorkerRunning then return end
+		activeStates.BGSI_Lite_AdventClaimWorkerRunning = true
+		task.spawn(function()
+			local retryAfter = 0
+			local calendarUtil, calendarRewards
+			pcall(function()
+				calendarUtil = require(ReplicatedStorage.Shared.Utils.AdventCalenderUtil)
+				calendarRewards = require(ReplicatedStorage.Shared.Data.AdventCalenderRewards)
+			end)
+			while isCurrentRun() and Config.autoAdventCalendarClaim do
+				if Config.safeMode ~= true and calendarUtil and calendarRewards and profileStore:IsReady() then
+					pcall(function()
+						local data = profileStore:Get()
+						local calendar = data and data.Christmas26Calender
+						local dayIndex, calendarActive = calendarUtil:GetDayIndex()
+						dayIndex = tonumber(dayIndex)
+						if calendarActive and dayIndex and calendar and calendar.Claimed == false
+							and tonumber(calendar.Index) == dayIndex and calendarRewards[dayIndex]
+							and tick() >= retryAfter then
+							local fired = pcall(remoteEvent.FireServer, remoteEvent, "ClaimAdventCalender")
+							retryAfter = tick() + (fired and 30 or 5)
+						elseif calendar and calendar.Claimed == true then
+							retryAfter = 0
+						end
+					end)
+				end
+				task.wait(3)
+			end
+			activeStates.BGSI_Lite_AdventClaimWorkerRunning = false
+		end)
+	end
+	scriptStateCZ:AddToggle("AutoAdventCalendarClaim", {
+		Title = "Auto Claim Advent Calendar",
+		Description = "Claims today's available reward. Missed-day buyback is never used.",
+		Default = Config.autoAdventCalendarClaim,
+		Callback = function(enabled)
+			Config.autoAdventCalendarClaim = enabled == true
+			saveConfig()
+			if Config.autoAdventCalendarClaim then startAutoAdventCalendarClaim() end
+		end,
+	})
+	if Config.autoAdventCalendarClaim then startAutoAdventCalendarClaim() end
 	scriptStateCZ:AddToggle("AutoPurchaseEvents", {
 		Title = "Auto Purchase Events",
 		Description = "Uses Boost Crystals on the first eligible selected event.",
@@ -25280,6 +25333,7 @@ activeStates.HasUnfinishedChallengePassQuest = function(challengeQuestList)
 						and taskProgress < taskRequirement
 						and not activeStates.BGSI_Lite_ShouldSkipTicketOrPearlQuest(challengeTask)
 						and not activeStates.BGSI_Lite_ShouldSkipBubblingQuest(challengeTask)
+						and not isPassiveBountyTask(challengeTask)
 						and not activeStates.BGSI_Lite_IsQuestTaskDeferred(challengeQuest, taskIndex)
 					then
 						return true
@@ -25502,6 +25556,7 @@ task.spawn(function()
 						and taskProgress < taskRequirement
 						and not activeStates.BGSI_Lite_ShouldSkipTicketOrPearlQuest(challengeTask)
 						and not activeStates.BGSI_Lite_ShouldSkipBubblingQuest(challengeTask)
+						and not isPassiveBountyTask(challengeTask)
 						and not activeStates.BGSI_Lite_IsQuestTaskDeferred(challengeQuest, taskIndex)
 					then
 						local shouldContinueChallengePass = function()

@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 49 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 50 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 49 then
+if prior and prior.Starting and prior.Revision == 50 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 49, ScriptVersion = "v132", State = private}
+local runtime = {Starting = true, Revision = 50, ScriptVersion = "v133", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -721,6 +721,41 @@ local dropdownComponent = assert(safeRequire(path(guiModules, "Components", "Dro
 local itemUtil = safeRequire(path(shared, "Utils", "Stats", "ItemUtil"))
 local constants = safeRequire(path(shared, "Constants")) or {}
 local nativeScreen = playerGui:FindFirstChild("ScreenGui") or playerGui:WaitForChild("ScreenGui", 10)
+-- Close native confirmation prompts (including event purchase confirmations),
+-- without closing the event/shop frames themselves. runtime owns these signals.
+local observedPromptScreen
+local function closeNativePrompt(prompt)
+	if not runtime.Active or typeof(prompt) ~= "Instance" or prompt.Name ~= "Prompt" then return end
+	task.defer(function()
+		if not runtime.Active or not prompt.Parent then return end
+		local externalClose = prompt:FindFirstChild("ExternalClose")
+		if externalClose and externalClose:IsA("BindableFunction") then
+			pcall(externalClose.Invoke, externalClose)
+		end
+	end)
+end
+local function observePromptScreen(screen)
+	if observedPromptScreen == screen or typeof(screen) ~= "Instance" then return end
+	observedPromptScreen = screen
+	runtime.Connect(screen.ChildAdded, closeNativePrompt)
+	local prompt = screen:FindFirstChild("Prompt")
+	if prompt then closeNativePrompt(prompt) end
+end
+if nativeScreen then observePromptScreen(nativeScreen) end
+runtime.Connect(playerGui.ChildAdded, function(child)
+	if child.Name == "ScreenGui" then observePromptScreen(child) end
+end)
+if guiFrame and guiFrame.Changed and type(guiFrame.Changed.Connect) == "function" then
+	runtime.Connect(guiFrame.Changed, function(frameName)
+		if type(frameName) ~= "string" or not string.find(string.lower(frameName), "prompt", 1, true) then return end
+		task.defer(function()
+			if runtime.Active and type(guiFrame.GetCurrentlyOpen) == "function"
+				and guiFrame:GetCurrentlyOpen() == frameName then
+				guiFrame:Close()
+			end
+		end)
+	end)
+end
 local nativeInventory = assert(nativeScreen and (nativeScreen:FindFirstChild("Inventory") or nativeScreen:WaitForChild("Inventory", 15)), "[@qtrzip] ScreenGui.Inventory is not loaded")
 local inventoryFrame = assert(path(nativeInventory, "Frame"), "[@qtrzip] Inventory.Frame is missing")
 local nativeSettings = path(nativeScreen, "Settings", "Frame")
@@ -8480,6 +8515,42 @@ local EVENTS = {
     "Secret Event", "Infinity Event", "XL Event", "Super Palooza"
 }
 
+-- Use the native calendar eligibility fields and remote; never buy back missed days.
+local function requireCalendarModule(module)
+    local ok, result = pcall(require, module)
+    return ok and result or nil
+end
+local AdventCalenderUtil = requireCalendarModule(ReplicatedStorage.Shared.Utils:FindFirstChild("AdventCalenderUtil"))
+local AdventCalenderRewards = requireCalendarModule(ReplicatedStorage.Shared.Data:FindFirstChild("AdventCalenderRewards"))
+local adventClaimRunning = false
+local function startAutoAdventClaim()
+    if adventClaimRunning then return end
+    adventClaimRunning = true
+    task.spawn(function()
+        local retryAfter = 0
+        while runtime.Active and eventSettings.autoAdventCalendar == true do
+            if AdventCalenderUtil and AdventCalenderRewards then
+                pcall(function()
+                    local data = LocalData:Get()
+                    local calendar = data and data.Christmas26Calender
+                    local dayIndex, active = AdventCalenderUtil:GetDayIndex()
+                    dayIndex = tonumber(dayIndex)
+                    if active and dayIndex and calendar and calendar.Claimed == false
+                        and tonumber(calendar.Index) == dayIndex and AdventCalenderRewards[dayIndex]
+                        and tick() >= retryAfter then
+                        RE:FireServer("ClaimAdventCalender")
+                        retryAfter = tick() + 30
+                    elseif calendar and calendar.Claimed == true then
+                        retryAfter = 0
+                    end
+                end)
+            end
+            task.wait(3)
+        end
+        adventClaimRunning = false
+    end)
+end
+
 -- ======================================
 -- HALLOWEEN UPGRADES
 -- ======================================
@@ -8850,6 +8921,20 @@ end
 -- ======================================
 -- UI - EVENT BOARD
 -- ======================================
+EventTab:Section({ Title = "Advent Calendar" })
+EventTab:Toggle({
+    Title = "Auto Claim Advent Reward",
+    Desc = "Claims today's Advent reward when the calendar is active and ready.",
+    Value = eventSettings.autoAdventCalendar or false,
+    Callback = function(v)
+        eventSettings.autoAdventCalendar = v == true
+        getgenv().HubSettings.event = eventSettings
+        saveHubSettings()
+        if eventSettings.autoAdventCalendar then startAutoAdventClaim() end
+    end,
+})
+if eventSettings.autoAdventCalendar then startAutoAdventClaim() end
+
 EventTab:Section({ Title = "Event Board" })
 
 local activeEventParagraph = EventTab:Paragraph({
@@ -9083,8 +9168,8 @@ end
 -- ======================================
 -- CRYSTAL SAFETY
 -- A Shadow Crystal is only spent when it can actually produce the target, and every
--- spend is checked: if the crystal count drops but the pet's enchants don't change,
--- enchanting stops for good until it's turned back on.
+-- spend is checked. The server can consume a crystal and legitimately roll the same
+-- visible enchants; that result retries after the normal cooldown instead of stopping.
 -- ======================================
 local enchantStopReason = nil
 local REROLL_COOLDOWN = 0.26 -- Constants.EnchantRerollCooldown is 0.25 in the game file
@@ -9178,19 +9263,21 @@ local function enchantSingleSlot(petId, targetSlot, targetEnchantId)
         -- never fired at a pet that already got its enchant.
         local deadline = firedAt + 4
         local changed = false
+        local crystalConsumed = false
         repeat
             task.wait(0.05)
             changed = enchantSignature(findPetById(petId)) ~= before
-        until changed or os.clock() >= deadline or not enchantRunning
+            crystalConsumed = targetIsSecret and shadowCrystalCount() < crystalsBefore
+        until changed or crystalConsumed or os.clock() >= deadline or not enchantRunning
 
         if changed then
             noChange = 0
+        elseif crystalConsumed then
+            -- Unchanged is still a completed random reroll. Continue this pet and let
+            -- the next attempt use the newest data after the game's cooldown.
+            noChange = 0
         else
             noChange += 1
-            if targetIsSecret and shadowCrystalCount() < crystalsBefore then
-                stopEnchantingFor("a Shadow Crystal was used but the enchants didn't change")
-                return false
-            end
             if noChange >= 3 then
                 warn(("[Enchant] The game isn't rerolling %s; skipped"):format(tostring(pet.Name)))
                 return false
