@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.12.4.6"
+activeStates.BGSI_Lite_ScriptVersion = "2026.12.4.7"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,13 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.12.4.7",
+		releasedAt = "December 4, 2026",
+		notes = {
+			{ title = "Leaderboard members", description = "The Leaderboards tab now lists everyone on each board, not just your accounts.", icon = "sparkles" },
+		},
+	},
 	{
 		version = "2026.12.4.6",
 		releasedAt = "December 4, 2026",
@@ -21152,9 +21159,6 @@ do
 									sentEggPoolCount = #payload.eggPools
 								end
 							end
-							if activeStates.BGSI_Lite_AddLeaderboards then
-								pcall(activeStates.BGSI_Lite_AddLeaderboards, payload)
-							end
 							activeStates.BGSI_Lite_SentDashboardCommandResultCount = #pendingDashboardCommandResults
 							if activeStates.BGSI_Lite_SentDashboardCommandResultCount > 0 then
 								payload.commandResults = pendingDashboardCommandResults
@@ -21164,6 +21168,9 @@ do
 								lastInventorySync = tick()
 								lastInventorySignature = inventorySignature
 								activeStates.BGSI_Lite_DashboardInventorySentAt = tick()
+							end
+							if activeStates.BGSI_Lite_AddLeaderboards then
+								pcall(activeStates.BGSI_Lite_AddLeaderboards, payload, payload.inventory ~= nil)
 							end
 							if activeStates.BGSI_Lite_DashboardIncludePlayerDetails and includeInventory then
 								-- One big piece per beat: the details wait for the next one.
@@ -23238,12 +23245,13 @@ local ok = pcall(function()
 			shiny = item.Shiny == true, mythic = item.Mythic == true,
 		}
 	end
-	activeStates.BGSI_Lite_AddLeaderboards = function(payload)
+	activeStates.BGSI_Lite_AddLeaderboards = function(payload, busy)
 		if os.clock() - requestedAt > 240 then request() end
 		if type(latest) ~= "table" then return end
 		local myId = LocalPlayer.UserId
 		local ranks, catalog = {}, {}
-		local wantCatalog = os.clock() - catalogSentAt > 300
+		-- The catalog (with each board's top 100) is big, so it skips beats that carry the inventory.
+		local wantCatalog = not busy and os.clock() - catalogSentAt > 300
 		local now = workspace:GetServerTimeNow()
 		for id, periods in pairs(latest) do
 			local info = type(boardData.Data) == "table" and boardData.Data[id] or {}
@@ -23257,6 +23265,12 @@ local ok = pcall(function()
 					end
 				end
 				if wantCatalog and #entries > 0 then
+					-- Top 100 as {username, amount, userId}, in rank order.
+					local members = {}
+					for index = 1, math.min(100, #entries) do
+						local entry = entries[index]
+						table.insert(members, {tostring(entry.Username or entry.DisplayName or "?"), tonumber(entry.Amount) or 0, tostring(entry.UserId or "")})
+					end
 					local tiers = {}
 					local rewardList = type(info.Rewards) == "table" and info.Rewards[period] or {}
 					for _, tier in ipairs(rewardList) do
@@ -23270,7 +23284,7 @@ local ok = pcall(function()
 					end
 					table.insert(board.types, {type = tostring(period), resetsAt = resetsAt(period, now), entries = #entries,
 						top = {name = tostring(entries[1].DisplayName or entries[1].Username or "?"), amount = tonumber(entries[1].Amount) or 0},
-						rewards = tiers})
+						rewards = tiers, members = members})
 				end
 			end
 			if #board.types > 0 then table.insert(catalog, board) end
