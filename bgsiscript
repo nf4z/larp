@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 52, ScriptVersion = "v135", State = private}
+local runtime = {Starting = true, Revision = 53, ScriptVersion = "v136", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -14055,18 +14055,11 @@ end
                     Values=values,Value=config.items,Multi=true,Callback=function(value)config.items=selected(value);saveHubSettings()end})
                 tab:Toggle({Title="Auto Buy "..options.Label,Icon=options.Icon,Desc="Buys all affordable stock and retries any purchase the game drops.",
                     Value=config.autoBuy==true,Callback=function(value)config.autoBuy=value==true;saveHubSettings()end})
-                if options.RemoteOnly~=true then
-                    tab:Toggle({Title="Visit Shop If Needed",Desc="If the remote purchase is rejected, briefly visit the shop to complete it.",
-                        Value=config.visit~=false,Callback=function(value)config.visit=value==true;saveHubSettings()end})
-                else
-                    -- Christmas shops are strictly remote: do not expose or honor the old visit fallback.
-                    config.visit=false
-                end
+                -- All supported shop purchases are remote-only; never expose a visit/teleport fallback.
+                config.visit=false
                 local status=tab:Paragraph({Title=options.Label.." Status",Desc=definition and "Select items and enable auto buy." or "This shop isn't in the game right now."})
                 local lastTry={}
-                -- Remote first: buy from where you are, and only teleport if the server refused
-                -- that - at most once per 5 minutes, backing off 10 minutes if even that fails.
-                -- (It used to teleport to the shop and back every ~1s for anything unbuyable.)
+                -- Remote-only purchasing: no shop UI, character movement, or teleport fallback.
                 local remoteRefusedUntil,nextVisitAt,visitBackoffUntil=0,0,0
                 local function boughtCounts()
                     local fresh=Profile:Get()
@@ -14091,8 +14084,9 @@ end
                 local function step()
                     if not definition or config.autoBuy~=true then return end
                     local data=Profile:Get()
+                    -- Use shared shop definitions and profile data; opening the shop UI is unnecessary.
                     local state=data and data.Shops and data.Shops[key]
-                    if type(state)~="table" then status:SetDesc("Open the shop once so its stock loads.");return end
+                    local boughtState=type(state)=="table" and type(state.Bought)=="table" and state.Bought or {}
                     local items,stocks=ShopUtil:GetItemsData(key,Players.LocalPlayer,data)
                     if type(items)~="table" or type(stocks)~="table" then return end
                     local unlocked=tonumber(ShopUtil:GetUnlockedSlots(data,#items)) or #items
@@ -14104,7 +14098,7 @@ end
                     for slot,item in ipairs(items) do
                         local product=type(item)=="table" and item.Product or nil
                         if slot<=unlocked and type(product)=="table" and (everything or wanted[productId(product)]) then
-                            local done=tonumber(state.Bought and (state.Bought[slot] or state.Bought[tostring(slot)])) or 0
+                            local done=tonumber(boughtState[slot] or boughtState[tostring(slot)]) or 0
                             local remaining=math.max(0,(tonumber(stocks[slot]) or 0)-done)
                             if remaining>0 and os.clock()-(lastTry[slot] or 0)>=1.25 then
                                 local affordOk,canAfford=pcall(ItemUtil.CanAfford,ItemUtil,data,item.Cost)
@@ -14116,43 +14110,17 @@ end
                             end
                         end
                     end
-                    if #buys>0 and (options.RemoteOnly==true or os.clock()>=remoteRefusedUntil) then
+                    if #buys>0 then
                         if buySlots(buys) then
                             status:SetDesc("Bought "..tostring(bought).." (remote)")
-                            return
-                        end
-                        if options.RemoteOnly~=true then
-                            remoteRefusedUntil=os.clock()+60 -- avoid spamming a remote the server has refused
                         else
-                            status:SetDesc("Remote purchase not accepted; retrying without moving to the shop.")
+                            status:SetDesc("Remote purchase not confirmed; retrying without opening the shop or moving.")
                         end
-                    end
-                    if options.RemoteOnly~=true and #buys>0 and config.visit~=false and os.clock()>=nextVisitAt and os.clock()>=visitBackoffUntil then
-                        nextVisitAt=os.clock()+300
-                        local root=Players.LocalPlayer.Character and Players.LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-                        local shopInstance
-                        for _,tagged in ipairs(game:GetService("CollectionService"):GetTagged("Shop")) do
-                            if tagged:GetAttribute("ShopId")==key and tagged:IsDescendantOf(workspace) then shopInstance=tagged;break end
-                        end
-                        local home=root and root.CFrame
-                        local moved=false
-                        if root and shopInstance then
-                            local okPivot,pivot=pcall(function() return shopInstance:GetPivot() end)
-                            if okPivot and (root.Position-pivot.Position).Magnitude>12 then
-                                getgenv().questActive=true
-                                root.CFrame=pivot+Vector3.new(0,4,0);moved=true
-                                task.wait(2)
-                            end
-                        end
-                        local okBuy=buySlots(buys)
-                        if moved then task.wait(0.4);root.CFrame=home;getgenv().questActive=false end
-                        if not okBuy then visitBackoffUntil=os.clock()+600 end
-                        status:SetDesc(okBuy and ("Bought "..tostring(bought)) or "The game didn't sell it; trying again in 10 minutes.")
                         return
                     end
                     if #buys>0 then
                         if options.RemoteOnly==true then
-                            status:SetDesc("Remote-only: purchase not confirmed yet. Retrying without teleporting.")
+                            status:SetDesc("Remote-only: purchase not confirmed yet. Retrying without opening the shop.")
                         else
                             status:SetDesc(config.visit==false and "The game only sells at the shop; turn on Visit Shop If Needed to buy." or "Waiting to retry (at most one shop visit every 5 minutes).")
                         end
@@ -14169,7 +14137,7 @@ end
                 end)
             end
             local darkKey,darkDefinition=findShop({{"darkmarket"},{"dark market"}})
-            install({Key=darkKey,Definition=darkDefinition,Tab="Potions",Section="Dark Market (Super Elixirs)",Label="Dark Market",SettingsKey="darkMarketShop"})
+            install({Key=darkKey,Definition=darkDefinition,Tab="Potions",Section="Dark Market (Super Elixirs)",Label="Dark Market",SettingsKey="darkMarketShop",RemoteOnly=true})
             install({Key="xmas26-shop",Definition=Shops["xmas26-shop"],Tab="Christmas",Section="Candycane Shop",Label="Candycane Shop",SettingsKey="xmasCandyShop",Icon="rbxassetid://139741913658969",RemoteOnly=true})
             install({Key="xmasgift-shop",Definition=Shops["xmasgift-shop"],Tab="Christmas",Section="Christmas Giftshop",Label="Christmas Giftshop",SettingsKey="xmasGiftShop",Icon="rbxassetid://127782367173766",RemoteOnly=true})
         end)
