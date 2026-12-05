@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 53, ScriptVersion = "v136", State = private}
+local runtime = {Starting = true, Revision = 54, ScriptVersion = "v137", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -13790,6 +13790,19 @@ end
             toggle("Auto Collect Present Rain","Grabs every falling giftbox during present rain.","rain","rbxassetid://127782367173766")
             toggle("Auto Christmas Chest","Opens the Peppermint Chest whenever its cooldown is up.","chest","rbxassetid://135230153857529")
             toggle("Auto Christmas Upgrades","Buys Luck, Secret Luck and Infinity Luck upgrades with Gifts.","upgrades","rbxassetid://91505452244019")
+            tab:Section({Title="Advent Calendar"})
+            tab:Toggle({
+                Title="Auto Claim Advent Reward",
+                Desc="Automatically claims today's available Christmas Advent Calendar reward using the game's claim remote.",
+                Icon="rbxassetid://135230153857529",
+                Value=eventSettings.autoAdventCalendar==true,
+                Callback=function(value)
+                    eventSettings.autoAdventCalendar=value==true
+                    settings.event=eventSettings
+                    saveHubSettings()
+                    if eventSettings.autoAdventCalendar then startAutoAdventClaim() end
+                end
+            })
             -- Christmas Pass = the game's Challenge Pass (id "xmas"): quests "bubble-challenge-1..3"
             -- unlock tiers. The quest runner sets questActive, so hatching and other farming
             -- pause while it works on one.
