@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 48 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 49 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 48 then
+if prior and prior.Starting and prior.Revision == 49 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 48, ScriptVersion = "v131", State = private}
+local runtime = {Starting = true, Revision = 49, ScriptVersion = "v132", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -14816,6 +14816,111 @@ end
                 return list
             end
 
+            -- Leaderboards: the game streams every board's top 100 ("LeaderboardUpdate").
+            -- Each heartbeat carries this account's ranks; every 5 minutes it also carries
+            -- the board catalog (periods, reward tiers, rank cutoffs, #1, reset times).
+            local addLeaderboards
+            pcall(function()
+                local remote = storage.Shared.Framework.Network.Remote.RemoteEvent
+                local serde = need("Shared.Utils.LeaderboardSerde")
+                local boardData = need("Shared.Data.Leaderboards")
+                local constants = need("Shared.Constants")
+                if not (serde and boardData and constants and ItemUtil) then return end
+                local latest, catalogSentAt, requestedAt = nil, -math.huge, -math.huge
+                runtime.Connect(remote.OnClientEvent, function(action, buffer)
+                    if action ~= "LeaderboardUpdate" then return end
+                    local good, decoded = pcall(serde.deserialize, buffer)
+                    if good and type(decoded) == "table" then latest = decoded end
+                end)
+                local function request()
+                    requestedAt = os.clock()
+                    pcall(function() remote:FireServer("RequestLeaderboardData") end)
+                end
+                local function resetsAt(period, now)
+                    local info = type(constants.LeaderboardPeriodIntervals) == "table" and constants.LeaderboardPeriodIntervals[period]
+                    if type(info) ~= "table" or not tonumber(info.Interval) then return 0 end
+                    local interval, offset = info.Interval, tonumber(info.Offset) or 0
+                    return ((now + offset) // interval + 1) * interval - offset
+                end
+                local iconCache = {}
+                local function iconFor(item)
+                    local key = tostring(item.Type) .. "|" .. tostring(item.Name or item.Currency or "")
+                    if iconCache[key] ~= nil then return iconCache[key] or nil end
+                    local frame = Instance.new("Frame")
+                    local label = Instance.new("ImageLabel")
+                    label.Name = "Label"
+                    label.Parent = frame
+                    pcall(ItemUtil.UpdateIcon, ItemUtil, frame, item)
+                    local found = false
+                    for _, child in ipairs(frame:GetDescendants()) do
+                        if child:IsA("ImageLabel") and child.Visible then
+                            local id = tostring(child.Image or ""):match("(%d+)")
+                            if id and id ~= "0" then found = id end
+                        end
+                    end
+                    frame:Destroy()
+                    iconCache[key] = found
+                    return found or nil
+                end
+                local function reward(item)
+                    local good, name = pcall(ItemUtil.GetName, ItemUtil, item)
+                    local okAmount, amount = pcall(ItemUtil.GetAmount, ItemUtil, item)
+                    return {
+                        name = good and type(name) == "string" and name or tostring(item.Name or item.Type or "Reward"),
+                        kind = tostring(item.Type or ""),
+                        amount = okAmount and tonumber(amount) or tonumber(item.Amount) or 1,
+                        icon = iconFor(item), shiny = item.Shiny == true, mythic = item.Mythic == true,
+                    }
+                end
+                task.delay(8, request)
+                addLeaderboards = function(payload)
+                    if os.clock() - requestedAt > 240 then request() end
+                    if type(latest) ~= "table" then return end
+                    local ranks, catalog = {}, {}
+                    local wantCatalog = os.clock() - catalogSentAt > 300
+                    local now = workspace:GetServerTimeNow()
+                    for id, periods in pairs(latest) do
+                        local info = type(boardData.Data) == "table" and boardData.Data[id] or {}
+                        local board = {id = tostring(id), name = tostring(info.DisplayName or info.Name or id), order = tonumber(info.Order) or 99, types = {}}
+                        for period, entries in pairs(type(periods) == "table" and periods or {}) do
+                            for rank, entry in ipairs(entries) do
+                                if tonumber(entry.UserId) == player.UserId then
+                                    table.insert(ranks, {board = tostring(id), type = tostring(period), rank = rank, amount = tonumber(entry.Amount) or 0})
+                                    break
+                                end
+                            end
+                            if wantCatalog and #entries > 0 then
+                                -- Top 100 as {username, amount, userId}, in rank order.
+                                local members = {}
+                                for index = 1, math.min(100, #entries) do
+                                    local entry = entries[index]
+                                    table.insert(members, {tostring(entry.Username or entry.DisplayName or "?"), tonumber(entry.Amount) or 0, tostring(entry.UserId or "")})
+                                end
+                                local tiers = {}
+                                for _, tier in ipairs(type(info.Rewards) == "table" and info.Rewards[period] or {}) do
+                                    if type(tier) == "table" and type(tier.Item) == "table" and #tiers < 8 then
+                                        local entry = reward(tier.Item)
+                                        entry.maxRank = tonumber(tier.MaxRank) or 1
+                                        local last = entries[math.min(entry.maxRank, #entries)]
+                                        entry.cutoff = last and tonumber(last.Amount) or 0
+                                        table.insert(tiers, entry)
+                                    end
+                                end
+                                table.insert(board.types, {type = tostring(period), resetsAt = resetsAt(period, now), entries = #entries,
+                                    top = {name = tostring(entries[1].DisplayName or entries[1].Username or "?"), amount = tonumber(entries[1].Amount) or 0},
+                                    rewards = tiers, members = members})
+                            end
+                        end
+                        if #board.types > 0 then table.insert(catalog, board) end
+                    end
+                    payload.leaderboardRanks = ranks
+                    if wantCatalog and #catalog > 0 then
+                        payload.leaderboards = catalog
+                        catalogSentAt = os.clock()
+                    end
+                end
+            end)
+
             local hostIndex, nextDetailsAt, interval = 1, 0, 10
             task.spawn(function()
                 task.wait(5)
@@ -14851,6 +14956,7 @@ end
                             local good, built = pcall(details, profile)
                             if good then payload.playerDetails = built end
                         end
+                        if addLeaderboards then pcall(addLeaderboards, payload) end
                         local encoded = HttpService:JSONEncode(payload)
                         for attempt = 1, #HOSTS do
                             local host = HOSTS[hostIndex]
