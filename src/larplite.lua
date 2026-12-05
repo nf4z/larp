@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.12.5.1"
+activeStates.BGSI_Lite_ScriptVersion = "2026.12.5.2"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,13 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.12.5.2",
+		releasedAt = "December 5, 2026",
+		notes = {
+			{ title = "Playtime challenges no longer stall", description = "Playtime progresses alongside other quests, then normal hatching resumes when actionable challenges are done.", icon = "timer" },
+		},
+	},
 	{
 		version = "2026.12.4.7",
 		releasedAt = "December 4, 2026",
@@ -7256,7 +7263,16 @@ end
 
 -- Playtime objectives advance on their own. They must not enter an action worker.
 local function isPassiveBountyTask(scriptStateADT)
-	return getBountyTaskType(scriptStateADT) == "playtime"
+	if getBountyTaskType(scriptStateADT) == "playtime" then
+		return true
+	end
+	local getTaskText = activeStates.BGSI_Lite_GetBountyTaskSearchText
+	if type(getTaskText) == "function" then
+		local taskText = getTaskText(scriptStateADT)
+		return taskText:find("playtime", 1, true) ~= nil
+			or taskText:find("play for", 1, true) ~= nil
+	end
+	return false
 end
 
 activeStates.BGSI_Lite_GetBountyTaskSearchText = function(scriptStateTask, seenTasks, depth)
@@ -13544,19 +13560,16 @@ do
 	addToggle("AutoXmasChest", "autoXmasChest", "Auto Christmas Chest", "Opens the Peppermint Chest whenever its cooldown is up.")
 	addToggle("AutoXmasUpgrades", "autoXmasUpgrades", "Auto Christmas Upgrades", "Buys Luck, Secret Luck and Infinity Luck upgrades with Gifts.")
 	-- Christmas Pass: the game's Challenge Pass (id "xmas", quests bubble-challenge-1..3).
-	-- While it works on a quest, normal hatching and other automation pause.
+	-- Only actionable quests pause normal automation; passive playtime runs alongside it.
 	christmasTab:AddSection("Christmas Pass")
 	christmasTab:AddToggle("AutoChallengePassQuests", {
 		Title = "Auto Christmas Pass Quests",
-		Description = "Does the Christmas Pass quests. Hatching and other automation pause while it works on one.",
+		Description = "Does actionable Christmas Pass quests. Playtime progresses alongside normal automation.",
 		Default = Config.autoChallengePassQuests == true,
 		Callback = function(isEnabled)
 			Config.autoChallengePassQuests = isEnabled == true
 			activeStates.BGSI_Lite_LastQuestAutomationAt = tick()
-			if Config.autoChallengePassQuests then
-				activeStates.BGSI_Lite_ChallengePassActive = true
-				pauseNormalAutomation()
-			else
+			if not Config.autoChallengePassQuests then
 				activeStates.BGSI_Lite_ChallengePassActive = false
 				resumeNormalAutomation()
 			end
@@ -25488,13 +25501,16 @@ task.spawn(function()
 end)
 
 task.spawn(function()
+	local function releaseChallengePassPriority()
+		if activeStates.BGSI_Lite_ChallengePassActive then
+			activeStates.BGSI_Lite_ChallengePassActive = false
+			resumeNormalAutomation()
+		end
+	end
 	while isCurrentRun() do
 		clearDisabledPriorityStates()
 		if Config.autoChallengePassQuests ~= true then
-			if activeStates.BGSI_Lite_ChallengePassActive then
-				activeStates.BGSI_Lite_ChallengePassActive = false
-				resumeNormalAutomation()
-			end
+			releaseChallengePassPriority()
 			task.wait(0.5)
 			continue
 		end
@@ -25503,12 +25519,10 @@ task.spawn(function()
 			or activeStates.BGSI_Lite_SeasonActive
 			or activeStates.BGSI_Lite_GlobalIncentiveActive
 		then
+			releaseChallengePassPriority()
 			task.wait(0.5)
 			continue
 		end
-		activeStates.BGSI_Lite_ChallengePassActive = true
-		activeStates.BGSI_Lite_LastQuestAutomationAt = tick()
-		pauseNormalAutomation()
 		local challengeQuestList = activeStates.GetChallengePassQuestList()
 		if not activeStates.HasUnfinishedChallengePassQuest(challengeQuestList) then
 			local hasSkippedChallengeQuest = false
@@ -25526,10 +25540,14 @@ task.spawn(function()
 					activeStates.TryResetChallengePass(false)
 				end
 			end
-			activeStates.BGSI_Lite_ChallengePassActive = false
-			resumeNormalAutomation()
+			releaseChallengePassPriority()
 			task.wait(Config.autoResetChallengePass and 1 or 2)
 			continue
+		end
+		if not activeStates.BGSI_Lite_ChallengePassActive then
+			activeStates.BGSI_Lite_ChallengePassActive = true
+			activeStates.BGSI_Lite_LastQuestAutomationAt = tick()
+			pauseNormalAutomation()
 		end
 		for _, challengeQuest in ipairs(challengeQuestList) do
 			if Config.autoChallengePassQuests ~= true then

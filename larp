@@ -1,4 +1,4 @@
--- LarpLite modular loader. BGSI_Lite_ScriptVersion = "2026.12.5.1"
+-- LarpLite modular loader. BGSI_Lite_ScriptVersion = "2026.12.5.2"
 -- Defaults are lower priority than saved settings. Config is an explicit override.
 local supplied = ...
 local globalEnv = (getgenv and getgenv()) or _G
@@ -19,13 +19,13 @@ end
 local options = copy(type(supplied) == "table" and supplied or globalEnv._1rzHubLiteLoaderOptions or {})
 local baseURL = "https://raw.githubusercontent.com/nf4z/larp/main/"
 local modules = {
-	["core"] = { path = "modules/core/61d40d745a354a73840b.lua", bytes = 491150, blocks = 22 },
-	["changelog"] = { path = "modules/changelog/02ef80be4e53651c61d2.lua", bytes = 91648, blocks = 1 },
+	["core"] = { path = "modules/core/f1b853368ef2f4aad7f3.lua", bytes = 491578, blocks = 22 },
+	["changelog"] = { path = "modules/changelog/f9d18db4d8fc095b251e.lua", bytes = 91931, blocks = 1 },
 	["main"] = { path = "modules/main/b41a8407a052e9f22b40.lua", bytes = 1437, blocks = 3 },
 	["stats"] = { path = "modules/stats/a60bb4c7f6ec0a8fe5ef.lua", bytes = 6510, blocks = 2 },
 	["server"] = { path = "modules/server/a04438ac59767b371ae6.lua", bytes = 17503, blocks = 2 },
 	["eggs"] = { path = "modules/eggs/607de70f5763f1e131f1.lua", bytes = 24639, blocks = 3 },
-	["halloween"] = { path = "modules/halloween/598e6fb2a0ca0e0c9de4.lua", bytes = 20120, blocks = 2 },
+	["halloween"] = { path = "modules/halloween/fe09c83c97865c7b2e0c.lua", bytes = 20044, blocks = 2 },
 	["comp"] = { path = "modules/comp/3d15cde4568623505866.lua", bytes = 6364, blocks = 2 },
 	["event"] = { path = "modules/event/c4a28aa8e78cfb1e0865.lua", bytes = 6374, blocks = 2 },
 	["chests"] = { path = "modules/chests/dddfb9396648bf0c2718.lua", bytes = 8207, blocks = 2 },
@@ -254,4 +254,4 @@ end
 bootNote("started")
 -- Drop manifest and initialization closures; running features retain their own closures.
 discard()
-return { Version = "2026.12.5.1" }
+return { Version = "2026.12.5.2" }
