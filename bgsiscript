@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 50, ScriptVersion = "v133", State = private}
+local runtime = {Starting = true, Revision = 51, ScriptVersion = "v134", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -11156,6 +11156,11 @@ local function teleportToQuestEgg(name)
 end
 
 local function completeQuest(quest)
+    -- Playtime progresses passively; never acquire the automation lock for it.
+    -- Only dispatch task types that this runner actually knows how to complete.
+    if quest.type == "Playtime" then return end
+    if quest.type ~= "Bubbles" and quest.type ~= "Hatch" and quest.type ~= "Collect" then return end
+
     getgenv().questActive = true
     
     if quest.type == "Bubbles" then
@@ -11406,16 +11411,17 @@ local function questLoop(filter)
             local questToDo = nil
             for _, q in ipairs(quests) do
                 local curr = q.currency or ""
+                -- Playtime is passive; allow the game clock to advance and look for other work.
+                if q.type == "Playtime" then continue end
+                -- Never dispatch a task type this runner does not implement.
+                if q.type ~= "Bubbles" and q.type ~= "Hatch" and q.type ~= "Collect" then continue end
                 if q.type == "Hatch" and not q.egg and not q.rarity then
-                elseif q.type == "Collect" and curr:lower():find("pearl") then
-                    if not skippedQuests[q.id] then
-                        questToDo = q
-                        break
-                    end
-                else
-                    questToDo = q
-                    break
+                    continue
+                elseif q.type == "Collect" and curr:lower():find("pearl") and skippedQuests[q.id] then
+                    continue
                 end
+                questToDo = q
+                break
             end
             
             if questToDo then
@@ -11426,9 +11432,10 @@ local function questLoop(filter)
                 getgenv().ActivityStatus.current = passName .. " done!"
                 getgenv().ActivityStatus.trigger = true
             else
+                -- Only passive or unsupported challenges remain; release the lock and poll slowly.
                 getgenv().questActive = false
                 getgenv().questEgg = nil
-                task.wait(30)
+                task.wait(5)
             end
         end
     end
