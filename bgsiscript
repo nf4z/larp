@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 51, ScriptVersion = "v134", State = private}
+local runtime = {Starting = true, Revision = 52, ScriptVersion = "v135", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -14055,8 +14055,13 @@ end
                     Values=values,Value=config.items,Multi=true,Callback=function(value)config.items=selected(value);saveHubSettings()end})
                 tab:Toggle({Title="Auto Buy "..options.Label,Icon=options.Icon,Desc="Buys all affordable stock and retries any purchase the game drops.",
                     Value=config.autoBuy==true,Callback=function(value)config.autoBuy=value==true;saveHubSettings()end})
-                tab:Toggle({Title="Visit Shop If Needed",Desc="Off: buy only with the remote from where you are. On: if the game won't sell remotely, step over at most once every 5 minutes.",
-                    Value=config.visit~=false,Callback=function(value)config.visit=value==true;saveHubSettings()end})
+                if options.RemoteOnly~=true then
+                    tab:Toggle({Title="Visit Shop If Needed",Desc="If the remote purchase is rejected, briefly visit the shop to complete it.",
+                        Value=config.visit~=false,Callback=function(value)config.visit=value==true;saveHubSettings()end})
+                else
+                    -- Christmas shops are strictly remote: do not expose or honor the old visit fallback.
+                    config.visit=false
+                end
                 local status=tab:Paragraph({Title=options.Label.." Status",Desc=definition and "Select items and enable auto buy." or "This shop isn't in the game right now."})
                 local lastTry={}
                 -- Remote first: buy from where you are, and only teleport if the server refused
@@ -14111,14 +14116,18 @@ end
                             end
                         end
                     end
-                    if #buys>0 and os.clock()>=remoteRefusedUntil then
+                    if #buys>0 and (options.RemoteOnly==true or os.clock()>=remoteRefusedUntil) then
                         if buySlots(buys) then
                             status:SetDesc("Bought "..tostring(bought).." (remote)")
                             return
                         end
-                        remoteRefusedUntil=os.clock()+60 -- the server wanted you at the shop; don't spam it
+                        if options.RemoteOnly~=true then
+                            remoteRefusedUntil=os.clock()+60 -- avoid spamming a remote the server has refused
+                        else
+                            status:SetDesc("Remote purchase not accepted; retrying without moving to the shop.")
+                        end
                     end
-                    if #buys>0 and config.visit~=false and os.clock()>=nextVisitAt and os.clock()>=visitBackoffUntil then
+                    if options.RemoteOnly~=true and #buys>0 and config.visit~=false and os.clock()>=nextVisitAt and os.clock()>=visitBackoffUntil then
                         nextVisitAt=os.clock()+300
                         local root=Players.LocalPlayer.Character and Players.LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
                         local shopInstance
@@ -14142,7 +14151,11 @@ end
                         return
                     end
                     if #buys>0 then
-                        status:SetDesc(config.visit==false and "The game only sells at the shop; turn on Visit Shop If Needed to buy." or "Waiting to retry (at most one shop visit every 5 minutes).")
+                        if options.RemoteOnly==true then
+                            status:SetDesc("Remote-only: purchase not confirmed yet. Retrying without teleporting.")
+                        else
+                            status:SetDesc(config.visit==false and "The game only sells at the shop; turn on Visit Shop If Needed to buy." or "Waiting to retry (at most one shop visit every 5 minutes).")
+                        end
                         return
                     end
                     status:SetDesc("Waiting for stock or currency.")
@@ -14157,8 +14170,8 @@ end
             end
             local darkKey,darkDefinition=findShop({{"darkmarket"},{"dark market"}})
             install({Key=darkKey,Definition=darkDefinition,Tab="Potions",Section="Dark Market (Super Elixirs)",Label="Dark Market",SettingsKey="darkMarketShop"})
-            install({Key="xmas26-shop",Definition=Shops["xmas26-shop"],Tab="Christmas",Section="Candycane Shop",Label="Candycane Shop",SettingsKey="xmasCandyShop",Icon="rbxassetid://139741913658969"})
-            install({Key="xmasgift-shop",Definition=Shops["xmasgift-shop"],Tab="Christmas",Section="Christmas Giftshop",Label="Christmas Giftshop",SettingsKey="xmasGiftShop",Icon="rbxassetid://127782367173766"})
+            install({Key="xmas26-shop",Definition=Shops["xmas26-shop"],Tab="Christmas",Section="Candycane Shop",Label="Candycane Shop",SettingsKey="xmasCandyShop",Icon="rbxassetid://139741913658969",RemoteOnly=true})
+            install({Key="xmasgift-shop",Definition=Shops["xmasgift-shop"],Tab="Christmas",Section="Christmas Giftshop",Label="Christmas Giftshop",SettingsKey="xmasGiftShop",Icon="rbxassetid://127782367173766",RemoteOnly=true})
         end)
         if not ok then WindUI:ModuleFailed("Shops: "..tostring(err)) end
     end
