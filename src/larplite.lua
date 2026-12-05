@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.12.4.5"
+activeStates.BGSI_Lite_ScriptVersion = "2026.12.4.6"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,13 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.12.4.6",
+		releasedAt = "December 4, 2026",
+		notes = {
+			{ title = "Leaderboards on the site", description = "Your accounts now report their leaderboard ranks to the new Leaderboards tab.", icon = "sparkles" },
+		},
+	},
 	{
 		version = "2026.12.4.5",
 		releasedAt = "December 4, 2026",
@@ -21145,6 +21152,9 @@ do
 									sentEggPoolCount = #payload.eggPools
 								end
 							end
+							if activeStates.BGSI_Lite_AddLeaderboards then
+								pcall(activeStates.BGSI_Lite_AddLeaderboards, payload)
+							end
 							activeStates.BGSI_Lite_SentDashboardCommandResultCount = #pendingDashboardCommandResults
 							if activeStates.BGSI_Lite_SentDashboardCommandResultCount > 0 then
 								payload.commandResults = pendingDashboardCommandResults
@@ -23188,6 +23198,93 @@ activeStates.BGSI_Lite_CleanupFullPetInventory = function()
 	return ok and deleted > 0
 end
 end
+do -- built into the gameTab module: core is at its size budget
+-- Leaderboards for the site: the game streams every board's top 100 to each client
+-- ("LeaderboardUpdate"). Each heartbeat carries this account's ranks; every 5 minutes
+-- it also carries the board catalog (periods, reward tiers, rank cutoffs, #1, resets).
+local ok = pcall(function()
+	local shared = ReplicatedStorage:WaitForChild("Shared", 10)
+	local remote = shared.Framework.Network.Remote.RemoteEvent
+	local serde = require(shared.Utils.LeaderboardSerde)
+	local boardData = require(shared.Data.Leaderboards)
+	local constants = require(shared.Constants)
+	local items = require(shared.Utils.Stats.ItemUtil)
+	local latest, catalogSentAt, requestedAt = nil, -math.huge, -math.huge
+	remote.OnClientEvent:Connect(function(action, buffer)
+		if action ~= "LeaderboardUpdate" then return end
+		local good, decoded = pcall(serde.deserialize, buffer)
+		if good and type(decoded) == "table" then latest = decoded end
+	end)
+	local function request()
+		requestedAt = os.clock()
+		pcall(function() remote:FireServer("RequestLeaderboardData") end)
+	end
+	task.delay(8, request)
+	local function resetsAt(period, now)
+		local info = type(constants.LeaderboardPeriodIntervals) == "table" and constants.LeaderboardPeriodIntervals[period]
+		if type(info) ~= "table" or not tonumber(info.Interval) then return 0 end
+		local interval, offset = info.Interval, tonumber(info.Offset) or 0
+		return ((now + offset) // interval + 1) * interval - offset
+	end
+	local function reward(item)
+		local name = select(2, pcall(items.GetName, items, item))
+		local amount = select(2, pcall(items.GetAmount, items, item))
+		local icon = activeStates.BGSI_Lite_GetDashboardItemIcon and select(2, pcall(activeStates.BGSI_Lite_GetDashboardItemIcon, item))
+		return {
+			name = type(name) == "string" and name or tostring(item.Name or item.Type or "Reward"),
+			kind = tostring(item.Type or ""),
+			amount = tonumber(amount) or tonumber(item.Amount) or 1,
+			icon = type(icon) == "table" and icon.imageAssetId or nil,
+			shiny = item.Shiny == true, mythic = item.Mythic == true,
+		}
+	end
+	activeStates.BGSI_Lite_AddLeaderboards = function(payload)
+		if os.clock() - requestedAt > 240 then request() end
+		if type(latest) ~= "table" then return end
+		local myId = LocalPlayer.UserId
+		local ranks, catalog = {}, {}
+		local wantCatalog = os.clock() - catalogSentAt > 300
+		local now = workspace:GetServerTimeNow()
+		for id, periods in pairs(latest) do
+			local info = type(boardData.Data) == "table" and boardData.Data[id] or {}
+			local board = {id = tostring(id), name = tostring(info.DisplayName or info.Name or id),
+				order = tonumber(info.Order) or 99, types = {}}
+			for period, entries in pairs(type(periods) == "table" and periods or {}) do
+				for rank, entry in ipairs(entries) do
+					if tonumber(entry.UserId) == myId then
+						table.insert(ranks, {board = tostring(id), type = tostring(period), rank = rank, amount = tonumber(entry.Amount) or 0})
+						break
+					end
+				end
+				if wantCatalog and #entries > 0 then
+					local tiers = {}
+					local rewardList = type(info.Rewards) == "table" and info.Rewards[period] or {}
+					for _, tier in ipairs(rewardList) do
+						if type(tier) == "table" and type(tier.Item) == "table" and #tiers < 8 then
+							local entry = reward(tier.Item)
+							entry.maxRank = tonumber(tier.MaxRank) or 1
+							local last = entries[math.min(entry.maxRank, #entries)]
+							entry.cutoff = last and tonumber(last.Amount) or 0
+							table.insert(tiers, entry)
+						end
+					end
+					table.insert(board.types, {type = tostring(period), resetsAt = resetsAt(period, now), entries = #entries,
+						top = {name = tostring(entries[1].DisplayName or entries[1].Username or "?"), amount = tonumber(entries[1].Amount) or 0},
+						rewards = tiers})
+				end
+			end
+			if #board.types > 0 then table.insert(catalog, board) end
+		end
+		payload.leaderboardRanks = ranks
+		if wantCatalog and #catalog > 0 then
+			payload.leaderboards = catalog
+			catalogSentAt = os.clock()
+		end
+	end
+end)
+if not ok then activeStates.BGSI_Lite_AddLeaderboards = nil end
+end
+
 do -- built into the gameTab module: core is at its size budget
 local bountyUtil
 activeStates.BGSI_Lite_GetSecretBounty = function()
