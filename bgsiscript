@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 56, ScriptVersion = "v139", State = private}
+local runtime = {Starting = true, Revision = 57, ScriptVersion = "v140", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -13870,6 +13870,7 @@ end
                 Value=config.pass==true,Callback=function(value)config.pass=value==true;saveHubSettings();setPass(config.pass)end})
             toggle("Auto Claim Christmas Pass","Claims every unlocked Christmas Pass tier whenever one is ready.","passClaim","rbxassetid://107472863957634")
             toggle("Auto Restart Christmas Pass (Gems)","When all 15 tiers are claimed, restarts the pass with Gems only (never Robux), if you can afford it.","passReset","rbxassetid://122003296498191")
+            local kingCookieStatus=tab:Paragraph({Title="King Cookie Detection",Desc="Waiting for Christmas Pass reward data..."})
             if config.pass==true then task.delay(2,function() setPass(true) end) end
             local passData,passItemUtil
             pcall(function() passData=require(storage.Shared.Data.ChallengePass) end)
@@ -13880,7 +13881,27 @@ end
                     pcall(function()
                         local data=Profile:Get()
                         local state=data and data.ChallengePass
-                        if type(state)~="table" or not passData then return end
+                        if type(state)~="table" or not passData then
+                            kingCookieStatus:SetDesc("Waiting for Christmas Pass reward data...")
+                            return
+                        end
+                        local rewards=state.Rewards
+                        if type(rewards)=="table" then
+                            local kingCookieTier
+                            for rewardTier,reward in pairs(rewards) do
+                                if type(reward)=="table" and reward.Type=="Pet" and reward.Name=="King Cookie" then
+                                    kingCookieTier=tonumber(rewardTier)
+                                    break
+                                end
+                            end
+                            if kingCookieTier then
+                                kingCookieStatus:SetDesc("King Cookie detected in the reward track — Tier "..kingCookieTier..(claimed(state,kingCookieTier) and " (claimed)" or " (not claimed)"))
+                            else
+                                kingCookieStatus:SetDesc("King Cookie not found in the current Christmas Pass reward track.")
+                            end
+                        else
+                            kingCookieStatus:SetDesc("Christmas Pass reward track has not loaded yet.")
+                        end
                         local final=tonumber(passData.FinalTier) or 15
                         local tier=tonumber(passData:GetTier(tonumber(state.Points) or 0)) or 0
                         -- Claim All only when a reached tier is still unclaimed.
