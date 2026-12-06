@@ -10021,6 +10021,8 @@ end
 -- ======================================
 local autoDeleteRarityEnabled = petSettings.autoDeleteRarity or false
 local autoDeleteRarityThread = nil
+local autoDeleteQuantityEnabled = petSettings.autoDeleteQuantity or false
+local autoDeleteQuantityThread = nil
 
 local DELETE_RARITIES = {"Common", "Unique", "Rare", "Epic", "Legendary"}
 
@@ -10196,6 +10198,65 @@ PetTab:Toggle({
             end)
         else
             if autoDeleteRarityThread then task.cancel(autoDeleteRarityThread) end
+        end
+    end,
+})
+
+PetTab:Toggle({
+    Title = "Auto Delete Quantity > 100",
+    Desc = "Deletes unlocked pet stacks with more than 100 copies. Super Legendaries and Secret rarity or higher are always protected.",
+    Value = autoDeleteQuantityEnabled,
+    Callback = function(v)
+        autoDeleteQuantityEnabled = v
+        petSettings.autoDeleteQuantity = v
+        getgenv().HubSettings.pets = petSettings
+        saveHubSettings()
+
+        if v then
+            if autoDeleteQuantityThread then task.cancel(autoDeleteQuantityThread) end
+            autoDeleteQuantityThread = task.spawn(function()
+                while autoDeleteQuantityEnabled do
+                    local data = LocalData:Get()
+
+                    if data and type(data.Pets) == "table" then
+                        for _, pet in pairs(data.Pets) do
+                            if not autoDeleteQuantityEnabled then break end
+
+                            local info = Pets[pet.Name]
+                            local amount = tonumber(pet.Amount or pet.Count) or 1
+                            local rarity = tostring(info and info.Rarity or "")
+                            local isSuper = pet.Super == true
+                                or pet.SuperLegendary == true
+                                or (info and (info.Super == true or info.SuperLegendary == true))
+                                or rarity:find("Super") ~= nil
+                            local isSecretOrHigher = rarity == "Secret"
+                                or rarity == "Celestial"
+                                or rarity == "Infinity"
+                                or rarity == "Void"
+                                or rarity:find("Secret") ~= nil
+                                or rarity:find("Celestial") ~= nil
+                                or rarity:find("Infinity") ~= nil
+                                or rarity:find("Void") ~= nil
+
+                            if amount > 100
+                                and not pet.Locked
+                                and not isSuper
+                                and not isSecretOrHigher
+                                and (rarity == "Common" or rarity == "Unique"
+                                    or rarity == "Rare" or rarity == "Epic" or rarity == "Legendary")
+                                and pet.Id ~= nil then
+                                deletePet(pet.Id, amount)
+                                task.wait(0.75)
+                            end
+                        end
+                    end
+
+                    task.wait(10)
+                end
+            end)
+        elseif autoDeleteQuantityThread then
+            task.cancel(autoDeleteQuantityThread)
+            autoDeleteQuantityThread = nil
         end
     end,
 })
