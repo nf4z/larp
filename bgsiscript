@@ -1,6 +1,6 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 61 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 62 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 61, ScriptVersion = "v150", State = private}
+local runtime = {Starting = true, Revision = 62, ScriptVersion = "v151", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -2598,7 +2598,11 @@ local function sendDashboardPresence(method)
     local payload = {
         accountId = tostring(player.UserId),
         username = tostring(player.Name),
+        displayName = tostring(player.DisplayName),
         version = tostring(runtime.ScriptVersion),
+        status = tostring(getgenv().ActivityStatus and getgenv().ActivityStatus.current or "Running"),
+        gameName = "Bubble Gum Simulator INFINITY",
+        headshotUrl = ("https://www.roblox.com/headshot-thumbnail/image?userId=%s&width=150&height=150&format=png"):format(tostring(player.UserId)),
         placeId = tostring(game.PlaceId)
     }
     local ok, response = pcall(function()
