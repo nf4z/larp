@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 57, ScriptVersion = "v140", State = private}
+local runtime = {Starting = true, Revision = 58, ScriptVersion = "v141", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -2557,6 +2557,60 @@ if not request then
     })
     return
 end
+
+-- Script telemetry destinations. Active-user identity reporting is OFF until enabled by the user.
+local SCRIPT_LAUNCH_WEBHOOK = "https://discord.com/api/webhooks/1579306340512305193/sQZICoQO9U5J0aEHWfjFrefWXunl-PIo2PLCgMgA0YgrA7cjV_WpORHEQhDM5Gb_0K0P"
+local ACTIVE_USERS_WEBHOOK = "https://discord.com/api/webhooks/1579306054498394172/Wy6LHidaF_EkEHU9AO81zZHvCDcyZiH_Nin1enoEOQvEUXmJmodX3NM4tYmdA-vfkq_Q"
+local activeUsersEnabled = settings.webhook.activeUsersEnabled == true
+
+local function sendScriptReport(url, embed)
+    if type(url) ~= "string" or url == "" then return false end
+    local ok, response = pcall(function()
+        return request({
+            Url = url,
+            Method = "POST",
+            Headers = {["Content-Type"] = "application/json"},
+            Body = HttpService:JSONEncode({embeds = {embed}})
+        })
+    end)
+    if not ok then
+        warn("[BGSIScript] Reporting request failed: " .. tostring(response))
+        return false
+    end
+    local status = type(response) == "table" and tonumber(response.StatusCode or response.status_code)
+    return status ~= nil and status >= 200 and status < 300
+end
+
+-- Generic launch event: script version only; no Roblox account or device identifiers.
+task.spawn(function()
+    sendScriptReport(SCRIPT_LAUNCH_WEBHOOK, {
+        title = "BGSIScript launched",
+        description = "A script session has started.",
+        color = 5814783,
+        fields = {{name = "Version", value = runtime.ScriptVersion, inline = true}},
+        footer = {text = "BGSIScript launch log"}
+    })
+end)
+
+-- Active-user reporting sends the Roblox username only after the user enables it below.
+task.spawn(function()
+    while runtime.Active ~= false and getgenv()._BGSI_TestHub == runtime do
+        task.wait(300)
+        if activeUsersEnabled then
+            sendScriptReport(ACTIVE_USERS_WEBHOOK, {
+                title = "BGSIScript active session",
+                description = "An opted-in user is currently running the script.",
+                color = 5814783,
+                fields = {
+                    {name = "Roblox User", value = tostring(player.Name), inline = true},
+                    {name = "Version", value = tostring(runtime.ScriptVersion), inline = true},
+                    {name = "Place ID", value = tostring(game.PlaceId), inline = true}
+                },
+                footer = {text = "Active session heartbeat"}
+            })
+        end
+    end
+end)
 
 -- ======================================
 -- SETTINGS
@@ -5728,6 +5782,36 @@ end
 -- ======================================
 -- UI
 -- ======================================
+WebhookTab:Section({ Title = "Script Reporting" })
+WebhookTab:Paragraph({
+    Title = "Privacy & Reporting",
+    Desc = "Launches sends only the script version. Active Users reporting is OFF by default. If enabled, your Roblox username, script version, and game Place ID are sent to the script's Discord Active Users channel every 5 minutes. You can turn it off at any time."
+})
+WebhookTab:Toggle({
+    Title = "Share Active Session",
+    Desc = "Opt in to show your Roblox username in the Active Users Discord channel.",
+    Value = activeUsersEnabled,
+    Callback = function(value)
+        activeUsersEnabled = value == true
+        settings.webhook.activeUsersEnabled = activeUsersEnabled
+        getgenv().HubSettings.webhook = settings.webhook
+        saveHubSettings()
+        if activeUsersEnabled then
+            sendScriptReport(ACTIVE_USERS_WEBHOOK, {
+                title = "BGSIScript active session",
+                description = "An opted-in user is currently running the script.",
+                color = 5814783,
+                fields = {
+                    {name = "Roblox User", value = tostring(player.Name), inline = true},
+                    {name = "Version", value = tostring(runtime.ScriptVersion), inline = true},
+                    {name = "Place ID", value = tostring(game.PlaceId), inline = true}
+                },
+                footer = {text = "Active session started"}
+            })
+        end
+    end,
+})
+
 WebhookTab:Section({ Title = "Webhook Destinations & Mentions" })
 
 WebhookTab:Input({
