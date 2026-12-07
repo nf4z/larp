@@ -14,8 +14,12 @@ export class DashboardState {
       const users = await this.ctx.storage.get("users") || {};
       users[id] = {
         username,
+        displayName: String(body.displayName || username).replace(/[\\r\\n@<>]/g, "").slice(0, 32),
         version: String(body.version || "unknown").slice(0, 16),
+        status: String(body.status || "Running").replace(/[\\r\\n@<>]/g, "").slice(0, 32),
+        gameName: String(body.gameName || "Bubble Gum Simulator INFINITY").replace(/[\\r\\n@<>]/g, "").slice(0, 80),
         placeId: String(body.placeId || "unknown").slice(0, 24),
+        headshotUrl: /^https:\/\//i.test(String(body.headshotUrl || "")) ? String(body.headshotUrl).slice(0, 500) : "",
         lastSeen: Date.now()
       };
       await this.ctx.storage.put("users", users);
@@ -50,35 +54,39 @@ export class DashboardState {
     await this.ctx.storage.put("users", users);
 
     const list = Object.values(users).sort((a, b) => a.username.localeCompare(b.username));
-    const lines = list.length
-      ? list.map((u, i) => `**${i + 1}. ${u.username}** · ${u.version} · Place ${u.placeId}`).join("\n")
-      : "_No opted-in accounts currently online._";
-    const content = [
-      "## BGSIScript — Live Accounts",
-      `**${list.length}** active account${list.length === 1 ? "" : "s"}`,
-      " ",
-      lines,
-      " ",
-      `Last refreshed: <t:${Math.floor(now / 1000)}:R>`
-    ].join("\n").slice(0, 3900);
+    const components = [
+      { type: 10, content: "# BGSIScript · Live Users" },
+      { type: 10, content: `**${list.length}** active account${list.length === 1 ? "" : "s"} · Updated <t:${Math.floor(now / 1000)}:R>` },
+      { type: 14, divider: true, spacing: 2 }
+    ];
 
-    const payload = {
-      flags: 32768,
-      components: [{
-        type: 17,
-        accent_color: 3447003,
-        components: [
-          { type: 10, content },
-          { type: 14, divider: true, spacing: 1 },
-          { type: 10, content: "Accounts appear only while **Share Active Session** is enabled. Entries expire after 3 minutes without a heartbeat." }
-        ]
-      }]
-    };
+    if (!list.length) {
+      components.push({ type: 10, content: "_Nobody is using BGSIScript right now._" });
+    } else {
+      for (const user of list.slice(0, 20)) {
+        const lines = [
+          `### ${user.displayName && user.displayName !== user.username ? user.displayName + " · " : ""}${user.username}`,
+          `Version **${user.version}** · ${user.status || "Running"}`,
+          user.gameName || "Bubble Gum Simulator INFINITY",
+          `Place: ${user.placeId || "Unknown"}`
+        ];
+        const section = { type: 9, components: [{ type: 10, content: lines.join("\\n") }] };
+        if (user.headshotUrl && /^https:\/\//i.test(user.headshotUrl)) {
+          section.accessory = { type: 11, media: { url: user.headshotUrl }, description: user.username + " Roblox headshot" };
+        }
+        components.push(section);
+        components.push({ type: 14, divider: true, spacing: 1 });
+      }
+      if (list.length > 20) components.push({ type: 10, content: `_And ${list.length - 20} more active accounts._` });
+    }
+
+    components.push({ type: 10, content: "Accounts appear while **Share Active Session** is enabled. Entries expire after 3 minutes without a heartbeat." });
+    const payload = { flags: 32768, components: [{ type: 17, accent_color: 3447003, components }] };
 
     const webhook = this.env.DISCORD_WEBHOOK_URL;
     const messageId = this.env.DASHBOARD_MESSAGE_ID;
     if (!webhook || !messageId) return { ok: false, users };
-    const response = await fetch(`${webhook.replace(/\/$/, "")}/messages/${messageId}`, {
+    const response = await fetch(`${webhook.replace(/\\/$/, "")}/messages/${messageId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
