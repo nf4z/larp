@@ -1,0 +1,18 @@
+name = "bgsiscript-dashboard"
+main = "src/index.js"
+compatibility_date = "2026-12-06"
+
+[vars]
+DASHBOARD_MESSAGE_ID = "1579308704992591945"
+
+[durable_objects]
+bindings = [
+  { name = "DASHBOARD", class_name = "DashboardState" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["DashboardState"]
+
+[triggers]
+crons = ["* * * * *"]
