@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 65 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 66 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 65 then
+if prior and prior.Starting and prior.Revision == 66 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 65, ScriptVersion = "v154", State = private}
+local runtime = {Starting = true, Revision = 66, ScriptVersion = "v155", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -2024,22 +2024,8 @@ local EggScanner = (function()
         ["Vine Egg"] = true,
         ["Classic Egg"] = true,
     }
-    -- World-space positions extracted from the supplied Place file's permanent egg stands.
-    -- Match live egg Root/Model positions against these anchors; names alone are not trusted.
-    local permanentEggPositions = {
-        ["Common Egg"] = Vector3.new(-61.43, 1.64, 60.89),
-        ["Cyber Egg"] = Vector3.new(-74.74, 1.64, -144.80),
-        ["Nightmare Egg"] = Vector3.new(-89.30, 1.79, 61.22),
-        ["Neon Egg"] = Vector3.new(-319.89, 1.64, -238.94),
-        ["Atlantis Egg"] = Vector3.new(764.42, 1.70, 330.66),
-        ["Lava Egg"] = Vector3.new(726.76, 1.80, 161.27),
-        ["Icy Egg"] = Vector3.new(798.81, 1.92, 161.31),
-        ["Rainbow Egg"] = Vector3.new(-96.95, 1.64, 60.95),
-        ["Mining Egg"] = Vector3.new(-41.90, 1.64, -144.24),
-        ["Vine Egg"] = Vector3.new(641.86, 1.80, 161.98),
-        ["Classic Egg"] = Vector3.new(749.99, 1.64, 649.55),
-    }
-    local PERMANENT_EGG_POSITION_TOLERANCE = 18
+    -- Do not hardcode world coordinates here. The values previously used were
+    -- ReplicatedStorage egg-asset pivots, not the live world egg controller positions.
     local lastDataRead, lastDiscovery = -math.huge, -math.huge
     local scanner = {}
 
@@ -2169,23 +2155,27 @@ local EggScanner = (function()
     local function validEgg(egg, name)
         if type(name) ~= "string" or name == "" then return false end
         local lower = name:lower()
-        -- The placeholder may literally be named "Common Egg", so validate its
-        -- rendered UI/attributes before accepting a matching data-table entry.
         if lower == "coming soon" or lower:find("coming soon", 1, true) then return false end
         if lower:find("egglock", 1, true) or lower:find("template", 1, true) or lower:find("hitbox", 1, true) then return false end
-        -- Imported mesh children contain "Egg" in their names but are not eggs.
         if lower:sub(1, 7) == "meshes/" then return false end
         if name == "Egg" or name == "ShadowEgg" or name == "CelestialEgg"
             or lower:find("^4x") or lower:find("4x luck", 1, true)
             or (lower == name and name:find("%-egg$")) then return false end
         if permanentEggNames[name] ~= true then return false end
-        -- The game's real world egg controller is the instance named by the egg
-        -- entry and has Root + Prompt children. Its rendered visual is cloned from
-        -- ReplicatedStorage.Assets.Eggs (Coming Soon deliberately clones Common Egg)
-        -- and must not be mistaken for a real hatchable egg.
-        if typeof(egg) ~= "Instance" or egg.Name ~= name then return false end
-        if not egg:FindFirstChild("Root") or not egg:FindFirstChild("Prompt") then return false end
+
+        -- In the supplied game file, live egg controllers are Models with direct
+        -- Root and Prompt parts. Decorative Common Egg clones in Rendered.Generic
+        -- only contain a Hitbox, so they fail this structural check.
+        if typeof(egg) ~= "Instance" or not egg:IsA("Model") or egg.Name ~= name then return false end
+        local root = egg:FindFirstChild("Root")
+        local prompt = egg:FindFirstChild("Prompt")
+        if not root or not root:IsA("BasePart") or not prompt then return false end
         if hasComingSoonMarker(egg) then return false end
+
+        -- The placeholder controller is named "Coming Soon" in the supplied
+        -- place file (its UI text is split across COMING / SOON labels).
+        -- Check every ancestor so a renamed visual nested under that controller
+        -- cannot become a false positive.
         local ancestor = egg
         while ancestor and ancestor ~= workspace do
             local ancestorName = tostring(ancestor.Name):lower()
@@ -2205,15 +2195,12 @@ local EggScanner = (function()
     end
 
     local function exactPosition(egg)
-        local captured = toPosition(tracker.Positions[egg])
-        if captured then return captured end
         if typeof(egg) ~= "Instance" then return nil end
-        local root = egg:FindFirstChild("Root", true)
+        -- Root is the controller's authoritative world-space anchor.
+        local root = egg:FindFirstChild("Root")
         if root and root:IsA("BasePart") then return root.Position end
-        if egg:IsA("BasePart") then return egg.Position end
-        if egg:IsA("Model") then return egg:GetPivot().Position end
-        local part = egg:FindFirstChildWhichIsA("BasePart", true)
-        return part and part.Position
+        -- Chunker:Add captures the actual spawn position and is a safe fallback.
+        return toPosition(tracker.Positions[egg])
     end
 
     local function chunkPosition(chunker, chunk)
@@ -2255,10 +2242,9 @@ local EggScanner = (function()
                 local name = displayName(egg)
                 if not validEgg(egg, name) then return end
                 local exact = exactPosition(egg)
-                local expected = permanentEggPositions[name]
-                -- Permanent eggs must be physically located at their known stand.
-                -- This rejects Coming Soon clones that reuse a valid egg's name/data.
-                if not expected or not exact or (exact - expected).Magnitude > PERMANENT_EGG_POSITION_TOLERANCE then return end
+                -- Use the live controller's Root position (or captured Chunker:Add
+                -- position). Never compare it with ReplicatedStorage asset pivots.
+                if not exact then return end
                 local position = exact
                 if not position then return end
                 local result = {name = name, position = position, instance = egg,
@@ -2279,12 +2265,12 @@ local EggScanner = (function()
                 end
             end
         end
-        -- Fallback also covers eggs already rendered before the Chunker was hooked.
+        -- Fallback scans every rendered container, including Rendered.Chunker.
+        -- The old Generic-only fallback missed the actual controller Models.
         local rendered = workspace:FindFirstChild("Rendered")
-        local generic = rendered and rendered:FindFirstChild("Generic")
-        if generic then
-            for _, egg in ipairs(generic:GetDescendants()) do
-                if egg:IsA("Model") or egg:IsA("BasePart") then
+        if rendered then
+            for _, egg in ipairs(rendered:GetDescendants()) do
+                if egg:IsA("Model") then
                     add(egg, nil, nil, true)
                 end
             end
