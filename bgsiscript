@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 63 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 64 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 63 then
+if prior and prior.Starting and prior.Revision == 64 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 63, ScriptVersion = "v152", State = private}
+local runtime = {Starting = true, Revision = 64, ScriptVersion = "v153", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -2007,7 +2007,23 @@ local EggScanner = (function()
         getgenv().RenoaEggChunkerTracker = tracker
     end
     local cached, cachedList, cacheTime, cacheRevision = nil, nil, 0, -1
-    local eggData, knownNames = {}, {}
+    local eggData = {}
+    -- Source: Shared.Shrines.PermanentShrine.EggNames in the supplied game file.
+    -- Keep this allowlist independent of the live Eggs module: it contains event and
+    -- placeholder entries that must never become permanent-egg navigation targets.
+    local permanentEggNames = {
+        ["Common Egg"] = true,
+        ["Cyber Egg"] = true,
+        ["Nightmare Egg"] = true,
+        ["Neon Egg"] = true,
+        ["Atlantis Egg"] = true,
+        ["Lava Egg"] = true,
+        ["Icy Egg"] = true,
+        ["Rainbow Egg"] = true,
+        ["Mining Egg"] = true,
+        ["Vine Egg"] = true,
+        ["Classic Egg"] = true,
+    }
     local lastDataRead, lastDiscovery = -math.huge, -math.huge
     local scanner = {}
 
@@ -2099,17 +2115,7 @@ local EggScanner = (function()
             local data = require(storage.Shared.Data.Eggs)
             if type(data) == "table" then eggData = data end
         end)
-        -- Only real, data-backed hatchable eggs are valid targets. The client also
-        -- ships a Common Egg-looking placeholder for "Coming Soon"; Assets alone
-        -- must never make that placeholder a selectable egg.
-        knownNames = {}
-        for name, info in pairs(eggData) do
-            local pool = type(info) == "table" and (info.Pool or info.Pets)
-            if type(name) == "string" and name:lower() ~= "coming soon"
-                and type(pool) == "table" and next(pool) ~= nil then
-                knownNames[name] = true
-            end
-        end
+        -- Hatchability is determined only by the hardcoded permanent-egg allowlist.
     end
 
     local function displayName(egg)
@@ -2156,20 +2162,25 @@ local EggScanner = (function()
         if name == "Egg" or name == "ShadowEgg" or name == "CelestialEgg"
             or lower:find("^4x") or lower:find("4x luck", 1, true)
             or (lower == name and name:find("%-egg$")) then return false end
-        if typeof(egg) == "Instance" then
-            if hasComingSoonMarker(egg) then return false end
-            local ancestor = egg
-            while ancestor and ancestor ~= workspace do
-                local ancestorName = tostring(ancestor.Name):lower()
-                if ancestorName == "coming soon"
-                    or ancestor:GetAttribute("ComingSoon") == true
-                    or ancestor:GetAttribute("IsComingSoon") == true then
-                    return false
-                end
-                ancestor = ancestor.Parent
+        if permanentEggNames[name] ~= true then return false end
+        -- The game's real world egg controller is the instance named by the egg
+        -- entry and has Root + Prompt children. Its rendered visual is cloned from
+        -- ReplicatedStorage.Assets.Eggs (Coming Soon deliberately clones Common Egg)
+        -- and must not be mistaken for a real hatchable egg.
+        if typeof(egg) ~= "Instance" or egg.Name ~= name then return false end
+        if not egg:FindFirstChild("Root") or not egg:FindFirstChild("Prompt") then return false end
+        if hasComingSoonMarker(egg) then return false end
+        local ancestor = egg
+        while ancestor and ancestor ~= workspace do
+            local ancestorName = tostring(ancestor.Name):lower()
+            if ancestorName == "coming soon"
+                or ancestor:GetAttribute("ComingSoon") == true
+                or ancestor:GetAttribute("IsComingSoon") == true then
+                return false
             end
+            ancestor = ancestor.Parent
         end
-        return knownNames[name] == true
+        return true
     end
 
     local function toPosition(value)
@@ -2269,11 +2280,7 @@ local EggScanner = (function()
         if type(name) ~= "string" then return false end
         name = name:match("^%s*(.-)%s*$")
         if name == "" or name:lower() == "coming soon" then return false end
-        readEggData()
-        if type(eggData) ~= "table" or next(eggData) == nil then return nil end
-        local info = eggData[name]
-        local pool = type(info) == "table" and (info.Pool or info.Pets)
-        return type(pool) == "table" and next(pool) ~= nil
+        return permanentEggNames[name] == true
     end
 
     function scanner.Get(name, force)
