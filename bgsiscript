@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 64, ScriptVersion = "v153", State = private}
+local runtime = {Starting = true, Revision = 65, ScriptVersion = "v154", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -2024,6 +2024,22 @@ local EggScanner = (function()
         ["Vine Egg"] = true,
         ["Classic Egg"] = true,
     }
+    -- World-space positions extracted from the supplied Place file's permanent egg stands.
+    -- Match live egg Root/Model positions against these anchors; names alone are not trusted.
+    local permanentEggPositions = {
+        ["Common Egg"] = Vector3.new(-61.43, 1.64, 60.89),
+        ["Cyber Egg"] = Vector3.new(-74.74, 1.64, -144.80),
+        ["Nightmare Egg"] = Vector3.new(-89.30, 1.79, 61.22),
+        ["Neon Egg"] = Vector3.new(-319.89, 1.64, -238.94),
+        ["Atlantis Egg"] = Vector3.new(764.42, 1.70, 330.66),
+        ["Lava Egg"] = Vector3.new(726.76, 1.80, 161.27),
+        ["Icy Egg"] = Vector3.new(798.81, 1.92, 161.31),
+        ["Rainbow Egg"] = Vector3.new(-96.95, 1.64, 60.95),
+        ["Mining Egg"] = Vector3.new(-41.90, 1.64, -144.24),
+        ["Vine Egg"] = Vector3.new(641.86, 1.80, 161.98),
+        ["Classic Egg"] = Vector3.new(749.99, 1.64, 649.55),
+    }
+    local PERMANENT_EGG_POSITION_TOLERANCE = 18
     local lastDataRead, lastDiscovery = -math.huge, -math.huge
     local scanner = {}
 
@@ -2239,7 +2255,11 @@ local EggScanner = (function()
                 local name = displayName(egg)
                 if not validEgg(egg, name) then return end
                 local exact = exactPosition(egg)
-                local position = exact or (chunker and chunkPosition(chunker, chunk))
+                local expected = permanentEggPositions[name]
+                -- Permanent eggs must be physically located at their known stand.
+                -- This rejects Coming Soon clones that reuse a valid egg's name/data.
+                if not expected or not exact or (exact - expected).Magnitude > PERMANENT_EGG_POSITION_TOLERANCE then return end
+                local position = exact
                 if not position then return end
                 local result = {name = name, position = position, instance = egg,
                     exact = exact ~= nil, loaded = loaded, world = worldFor(egg, name),
