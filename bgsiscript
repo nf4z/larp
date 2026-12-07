@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 67 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 68 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 67 then
+if prior and prior.Starting and prior.Revision == 68 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 67, ScriptVersion = "v156", State = private}
+local runtime = {Starting = true, Revision = 68, ScriptVersion = "v157", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -2028,6 +2028,7 @@ local EggScanner = (function()
     -- ReplicatedStorage egg-asset pivots, not the live world egg controller positions.
     local lastDataRead, lastDiscovery = -math.huge, -math.huge
     local scanner = {}
+    -- Upstream Larp Chunker scanner, adapted for BGSI's permanent egg controllers.
 
     local function invalidate()
         tracker.Revision = (tracker.Revision or 0) + 1
@@ -2117,7 +2118,6 @@ local EggScanner = (function()
             local data = require(storage.Shared.Data.Eggs)
             if type(data) == "table" then eggData = data end
         end)
-        -- Hatchability is determined only by the hardcoded permanent-egg allowlist.
     end
 
     local function displayName(egg)
@@ -2322,6 +2322,13 @@ local EggScanner = (function()
         return permanentEggNames[name] == true
     end
 
+    function scanner.IsHatchable(name)
+        if type(name) ~= "string" then return false end
+        name = name:match("^%s*(.-)%s*$")
+        if name == "" or name:lower() == "coming soon" then return false end
+        return permanentEggNames[name] == true
+    end
+
     function scanner.Get(name, force)
         local best = scanner.Scan(force)
         return best[name]
@@ -2333,7 +2340,6 @@ local EggScanner = (function()
     end
 
     function scanner.Teleport(name)
-        if scanner.IsHatchable(name) == false then return false end
         local location = scanner.Get(name)
         local character = Players.LocalPlayer.Character
         local root = character and character:FindFirstChild("HumanoidRootPart")
