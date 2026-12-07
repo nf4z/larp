@@ -1,21 +1,22 @@
 # BGSIScript live Discord dashboard
 
-This Worker maintains one persistent Discord Components V2 message. It stores active opted-in accounts in a Durable Object and expires accounts after 3 minutes without a heartbeat.
+This Worker maintains and edits one persistent Discord Components V2 message using a Durable Object. Every opted-in account updates its own presence record; the Worker combines all records and edits the configured message instead of creating duplicates.
 
-## Deploy
+## Configure and deploy
 
-1. Create a Cloudflare Worker project and copy this folder into it.
-2. Run `npm install -D wrangler` and `npx wrangler deploy`.
-3. Set the three secrets/variables:
-   - `npx wrangler secret put API_SECRET` — a long random value shared with the script's Dashboard Relay Key setting.
-   - `npx wrangler secret put DISCORD_WEBHOOK_URL` — the full Discord webhook URL for the dashboard channel. The existing dashboard message must have been created by this same webhook.
-   - `DASHBOARD_MESSAGE_ID` is already configured in wrangler.toml.
-4. Copy the deployed Worker URL into the script's Dashboard Relay URL setting. Paste the same API secret into Dashboard Relay Key on each account that opts in.
+1. Deploy this Worker to Cloudflare with `npx wrangler deploy`.
+2. Set Worker secrets:
+   - `npx wrangler secret put API_SECRET` — a long random key shared with the script's **Dashboard Relay Key** setting.
+   - `npx wrangler secret put DISCORD_WEBHOOK_URL` — the full Discord webhook URL that originally created the target message.
+3. `DASHBOARD_MESSAGE_ID` is already set in `wrangler.toml` to `1579308704992591945`.
+4. In BGSIScript's Webhook tab, set **Dashboard Relay URL** to the deployed Worker URL and **Dashboard Relay Key** to the same API_SECRET. Enable **Share Active Session** on each account you want listed.
 
-The Worker edits message 1579308704992591945; it does not create duplicate messages. Keep the Discord webhook URL private and do not put it in the Roblox script.
+The message is edited in place with Components V2. Each account gets a row with Roblox display name, username, version, activity status, game/place, and headshot thumbnail. No duplicate messages are created. Accounts expire after 3 minutes without a heartbeat.
+
+Keep the Discord webhook URL in Cloudflare secrets, not in the Roblox script or public repository. The target message must have been created by this same webhook.
 
 ## API
 
-- POST /heartbeat with accountId, username, version, placeId
-- DELETE /heartbeat with accountId to remove an opted-out account
-- Both require Authorization: Bearer <API_SECRET>
+- `POST /heartbeat` with `accountId`, `username`, `displayName`, `version`, `status`, `gameName`, `headshotUrl`, and `placeId`.
+- `DELETE /heartbeat` with `accountId` removes an opted-out account.
+- Both require `Authorization: Bearer <API_SECRET>`.
