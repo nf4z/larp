@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 50 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 61 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 50 then
+if prior and prior.Starting and prior.Revision == 61 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 60, ScriptVersion = "v143", State = private}
+local runtime = {Starting = true, Revision = 61, ScriptVersion = "v150", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -2099,14 +2099,16 @@ local EggScanner = (function()
             local data = require(storage.Shared.Data.Eggs)
             if type(data) == "table" then eggData = data end
         end)
+        -- Only real, data-backed hatchable eggs are valid targets. The client also
+        -- ships a Common Egg-looking placeholder for "Coming Soon"; Assets alone
+        -- must never make that placeholder a selectable egg.
         knownNames = {}
-        for name in pairs(eggData) do
-            if type(name) == "string" then knownNames[name] = true end
-        end
-        local assets = storage:FindFirstChild("Assets")
-        local eggs = assets and assets:FindFirstChild("Eggs")
-        if eggs then
-            for _, egg in ipairs(eggs:GetChildren()) do knownNames[egg.Name] = true end
+        for name, info in pairs(eggData) do
+            local pool = type(info) == "table" and (info.Pool or info.Pets)
+            if type(name) == "string" and name:lower() ~= "coming soon"
+                and type(pool) == "table" and next(pool) ~= nil then
+                knownNames[name] = true
+            end
         end
     end
 
@@ -2122,13 +2124,28 @@ local EggScanner = (function()
     local function validEgg(egg, name)
         if type(name) ~= "string" or name == "" then return false end
         local lower = name:lower()
+        -- "Coming Soon" reuses an egg-looking asset in the world. Never accept it,
+        -- including when it is tagged as an Egg or nested under a placeholder area.
+        if lower == "coming soon" or lower:find("coming soon", 1, true) then return false end
         if lower:find("egglock", 1, true) or lower:find("template", 1, true) or lower:find("hitbox", 1, true) then return false end
         -- Imported mesh children contain "Egg" in their names but are not eggs.
         if lower:sub(1, 7) == "meshes/" then return false end
         if name == "Egg" or name == "ShadowEgg" or name == "CelestialEgg"
             or lower:find("^4x") or lower:find("4x luck", 1, true)
             or (lower == name and name:find("%-egg$")) then return false end
-        return knownNames[name] or (typeof(egg) == "Instance" and collection:HasTag(egg, "Egg"))
+        if typeof(egg) == "Instance" then
+            local ancestor = egg
+            while ancestor and ancestor ~= workspace do
+                local ancestorName = tostring(ancestor.Name):lower()
+                if ancestorName == "coming soon"
+                    or ancestor:GetAttribute("ComingSoon") == true
+                    or ancestor:GetAttribute("IsComingSoon") == true then
+                    return false
+                end
+                ancestor = ancestor.Parent
+            end
+        end
+        return knownNames[name] == true
     end
 
     local function toPosition(value)
@@ -2224,6 +2241,17 @@ local EggScanner = (function()
         return best, results
     end
 
+    function scanner.IsHatchable(name)
+        if type(name) ~= "string" then return false end
+        name = name:match("^%s*(.-)%s*$")
+        if name == "" or name:lower() == "coming soon" then return false end
+        readEggData()
+        if type(eggData) ~= "table" or next(eggData) == nil then return nil end
+        local info = eggData[name]
+        local pool = type(info) == "table" and (info.Pool or info.Pets)
+        return type(pool) == "table" and next(pool) ~= nil
+    end
+
     function scanner.Get(name, force)
         local best = scanner.Scan(force)
         return best[name]
@@ -2235,6 +2263,7 @@ local EggScanner = (function()
     end
 
     function scanner.Teleport(name)
+        if scanner.IsHatchable(name) == false then return false end
         local location = scanner.Get(name)
         local character = Players.LocalPlayer.Character
         local root = character and character:FindFirstChild("HumanoidRootPart")
@@ -2862,7 +2891,7 @@ local function getWebhookHatchEggName(pet, petName, petInfo)
             return nil
         end
         value = value:match("^%s*(.-)%s*$")
-        return value ~= "" and value ~= "Unknown" and value or nil
+        return value ~= "" and value ~= "Unknown" and value:lower() ~= "coming soon" and value or nil
     end
 
     local explicitEgg = normalizeEggName(getValue(pet, { "Egg", "EggName", "SourceEgg" }, 0))
@@ -4427,7 +4456,7 @@ function getWebhookHatchEggName(petEntry, petInfo, eventName, hatchResult)
 		if type(value) == "table" then value = value.Name or value.EggName end
 		if type(value) ~= "string" then return nil end
 		value = value:match("^%s*(.-)%s*$")
-		if value ~= "" and value ~= "Unknown" then return value end
+		if value ~= "" and value ~= "Unknown" and value:lower() ~= "coming soon" then return value end
 	end
 	local explicit = eggName(activeStates.BGSI_Lite_GetHatchPetValue(petEntry, {"Egg", "EggName", "SourceEgg"}))
 	if explicit then return explicit end
@@ -11258,6 +11287,13 @@ end
 
 local function getActiveQuests(filter)
     local data = LocalData:Get()
+    local function questEggName(value)
+        if type(value) == "table" then value = value.EggName or value.Egg or value.Name end
+        if type(value) ~= "string" then return nil end
+        value = value:match("^%s*(.-)%s*$")
+        if value == "" or value:lower() == "coming soon" then return nil end
+        return value
+    end
     local quests = {}
     if data and data.Quests then
         for _, quest in pairs(data.Quests) do
@@ -11271,7 +11307,7 @@ local function getActiveQuests(filter)
                             type = task.Type,
                             amount = task.Amount or 0,
                             rarity = task.Rarity,
-                            egg = type(task.Egg) == "table" and (task.Egg.Name or task.Egg.EggName) or task.Egg,
+                            egg = questEggName(task.Egg),
                             currency = task.Currency or (task.Item and task.Item.Currency),
                         })
                     end
@@ -11296,6 +11332,10 @@ local function getAvailableCrate()
 end
 
 local function teleportToQuestEgg(name)
+    if EggScanner.IsHatchable(name) == false then
+        warn("[Quest] Refusing non-hatchable egg target: " .. tostring(name))
+        return false
+    end
     for attempt = 1, 20 do
         if EggScanner.Teleport(name) then return true end
         task.wait(0.5)
@@ -11332,7 +11372,13 @@ local function completeQuest(quest)
         restorePosition(prevPos)
         
     elseif quest.type == "Hatch" then
-        if quest.egg then
+        if quest.egg and EggScanner.IsHatchable(quest.egg) == false then
+            skippedQuests[quest.id] = true
+            getgenv().questActive = false
+            getgenv().questEgg = nil
+            warn("[Quest] Skipping unavailable/placeholder egg: " .. tostring(quest.egg))
+            return
+        elseif quest.egg then
             local eggName = quest.egg
             getgenv().questEgg = eggName
             local prevPos = savePosition()
@@ -11565,6 +11611,11 @@ local function questLoop(filter)
                 -- Never dispatch a task type this runner does not implement.
                 if q.type ~= "Bubbles" and q.type ~= "Hatch" and q.type ~= "Collect" then continue end
                 if q.type == "Hatch" and not q.egg and not q.rarity then
+                    continue
+                elseif q.type == "Hatch" and q.egg and EggScanner.IsHatchable(q.egg) == false then
+                    -- A Coming Soon placeholder is not a real egg. Do not repeatedly
+                    -- select it or silently substitute Common Egg for the quest.
+                    skippedQuests[q.id] = true
                     continue
                 elseif q.type == "Collect" and curr:lower():find("pearl") and skippedQuests[q.id] then
                     continue
@@ -15058,7 +15109,9 @@ end
                     for _, value in ipairs(folder and folder:GetChildren() or {}) do
                         if value:IsA("ValueBase") then leaderstats[value.Name] = tostring(value.Value) end
                     end
-                    table.insert(list, {userId = tostring(other.UserId), username = other.Name, displayName = other.DisplayName, leaderstats = leaderstats})
+                    table.insert(list, {userId = tostring(other.UserId), username = other.Name, displayName = other.DisplayName,
+                        headshotUrl = ("https://www.roblox.com/headshot-thumbnail/image?userId=%s&width=150&height=150&format=png"):format(tostring(other.UserId)),
+                        leaderstats = leaderstats})
                 end
                 return list
             end
@@ -15173,14 +15226,16 @@ end
                 task.wait(5)
                 while runtime.Active and actualGlobals._BGSI_TestHub == runtime do
                     local key = dashboardKey()
-                    local profile = data()
+                    local profile = data() or {} -- Keep presence heartbeats alive while profile data loads.
                     if profile then
                         local rate = hatchRate(profile)
                         local hatching = os.clock() - lastHatchAt < 15 or rate > 0
                         local sentHatches = #pendingHatches
                         local payload = {
                             protocolVersion = 2, script = "bgsiscript", scriptVersion = runtime.ScriptVersion,
-                            userId = tostring(player.UserId), username = player.Name, displayName = player.DisplayName,
+                            version = runtime.ScriptVersion, userId = tostring(player.UserId), accountId = tostring(player.UserId),
+                            username = player.Name, displayName = player.DisplayName,
+                            headshotUrl = ("https://www.roblox.com/headshot-thumbnail/image?userId=%s&width=150&height=150&format=png"):format(tostring(player.UserId)),
                             status = tostring(getgenv().ActivityStatus and getgenv().ActivityStatus.current or "Running"),
                             gameName = "Bubble Gum Simulator INFINITY", placeId = tostring(game.PlaceId), jobId = tostring(game.JobId),
                             isHatching = hatching, hatchRate = rate, luckPercent = luckPercent(profile),
