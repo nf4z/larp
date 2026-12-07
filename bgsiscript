@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 59, ScriptVersion = "v142", State = private}
+local runtime = {Starting = true, Revision = 60, ScriptVersion = "v143", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -2558,56 +2558,45 @@ if not request then
     return
 end
 
--- Script telemetry destinations. Active-user identity reporting is OFF until enabled by the user.
-local SCRIPT_LAUNCH_WEBHOOK = "https://discord.com/api/webhooks/1579306340512305193/sQZICoQO9U5J0aEHWfjFrefWXunl-PIo2PLCgMgA0YgrA7cjV_WpORHEQhDM5Gb_0K0P"
-local ACTIVE_USERS_WEBHOOK = "https://discord.com/api/webhooks/1579306054498394172/Wy6LHidaF_EkEHU9AO81zZHvCDcyZiH_Nin1enoEOQvEUXmJmodX3NM4tYmdA-vfkq_Q"
+-- Live dashboard relay. Account reporting is opt-in and sent only to the configured relay.
 local activeUsersEnabled = settings.webhook.activeUsersEnabled == true
+local dashboardRelayURL = tostring(settings.webhook.dashboardRelayURL or "")
+local dashboardRelayKey = tostring(settings.webhook.dashboardRelayKey or "")
 
-local function sendScriptReport(url, embed)
-    if type(url) ~= "string" or url == "" then return false end
+local function sendDashboardPresence(method)
+    if dashboardRelayURL == "" or dashboardRelayKey == "" then return false end
+    local url = dashboardRelayURL:gsub("/+$", "") .. "/heartbeat"
+    local payload = {
+        accountId = tostring(player.UserId),
+        username = tostring(player.Name),
+        version = tostring(runtime.ScriptVersion),
+        placeId = tostring(game.PlaceId)
+    }
     local ok, response = pcall(function()
         return request({
             Url = url,
-            Method = "POST",
-            Headers = {["Content-Type"] = "application/json"},
-            Body = HttpService:JSONEncode({embeds = {embed}})
+            Method = method or "POST",
+            Headers = {
+                ["Content-Type"] = "application/json",
+                ["Authorization"] = "Bearer " .. dashboardRelayKey
+            },
+            Body = HttpService:JSONEncode(payload)
         })
     end)
     if not ok then
-        warn("[BGSIScript] Reporting request failed: " .. tostring(response))
+        warn("[BGSIScript] Dashboard relay request failed: " .. tostring(response))
         return false
     end
     local status = type(response) == "table" and tonumber(response.StatusCode or response.status_code)
     return status ~= nil and status >= 200 and status < 300
 end
 
--- Generic launch event: script version only; no Roblox account or device identifiers.
+-- Heartbeats keep opted-in accounts visible; the relay expires stale sessions automatically.
 task.spawn(function()
-    sendScriptReport(SCRIPT_LAUNCH_WEBHOOK, {
-        title = "BGSIScript launched",
-        description = "A script session has started.",
-        color = 5814783,
-        fields = {{name = "Version", value = runtime.ScriptVersion, inline = true}},
-        footer = {text = "BGSIScript launch log"}
-    })
-end)
-
--- Active-user reporting sends the Roblox username only after the user enables it below.
-task.spawn(function()
-    while runtime.Active ~= false and getgenv()._BGSI_TestHub == runtime do
-        task.wait(300)
+    while isCurrentWebhookGeneration() do
+        task.wait(60)
         if activeUsersEnabled then
-            sendScriptReport(ACTIVE_USERS_WEBHOOK, {
-                title = "BGSIScript active session",
-                description = "An opted-in user is currently running the script.",
-                color = 5814783,
-                fields = {
-                    {name = "Roblox User", value = tostring(player.Name), inline = true},
-                    {name = "Version", value = tostring(runtime.ScriptVersion), inline = true},
-                    {name = "Place ID", value = tostring(game.PlaceId), inline = true}
-                },
-                footer = {text = "Active session heartbeat"}
-            })
+            sendDashboardPresence("POST")
         end
     end
 end)
@@ -5782,14 +5771,36 @@ end
 -- ======================================
 -- UI
 -- ======================================
-WebhookTab:Section({ Title = "Script Reporting" })
+WebhookTab:Section({ Title = "Live Discord Dashboard" })
 WebhookTab:Paragraph({
     Title = "Privacy & Reporting",
-    Desc = "Launches sends only the script version. Active Users reporting is OFF by default. If enabled, your Roblox username, script version, and game Place ID are sent to the script's Discord Active Users channel every 5 minutes. You can turn it off at any time."
+    Desc = "A single Components V2 dashboard message is updated with opted-in Roblox usernames. Only your Roblox UserId, username, script version, and Place ID are sent to your configured relay. Heartbeat every 60 seconds; accounts expire after 3 minutes. Reporting is OFF by default."
+})
+WebhookTab:Input({
+    Title = "Dashboard Relay URL",
+    Value = dashboardRelayURL,
+    Placeholder = "https://your-worker.workers.dev",
+    Callback = function(value)
+        dashboardRelayURL = tostring(value or ""):gsub("%s+", "")
+        settings.webhook.dashboardRelayURL = dashboardRelayURL
+        getgenv().HubSettings.webhook = settings.webhook
+        saveHubSettings()
+    end,
+})
+WebhookTab:Input({
+    Title = "Dashboard Relay Key",
+    Value = dashboardRelayKey,
+    Placeholder = "Shared API secret from Cloudflare",
+    Callback = function(value)
+        dashboardRelayKey = tostring(value or "")
+        settings.webhook.dashboardRelayKey = dashboardRelayKey
+        getgenv().HubSettings.webhook = settings.webhook
+        saveHubSettings()
+    end,
 })
 WebhookTab:Toggle({
     Title = "Share Active Session",
-    Desc = "Opt in to show your Roblox username in the Active Users Discord channel.",
+    Desc = "Opt in to list this Roblox account on the shared live dashboard.",
     Value = activeUsersEnabled,
     Callback = function(value)
         activeUsersEnabled = value == true
@@ -5797,17 +5808,10 @@ WebhookTab:Toggle({
         getgenv().HubSettings.webhook = settings.webhook
         saveHubSettings()
         if activeUsersEnabled then
-            sendScriptReport(ACTIVE_USERS_WEBHOOK, {
-                title = "BGSIScript active session",
-                description = "An opted-in user is currently running the script.",
-                color = 5814783,
-                fields = {
-                    {name = "Roblox User", value = tostring(player.Name), inline = true},
-                    {name = "Version", value = tostring(runtime.ScriptVersion), inline = true},
-                    {name = "Place ID", value = tostring(game.PlaceId), inline = true}
-                },
-                footer = {text = "Active session started"}
-            })
+            local sent = sendDashboardPresence("POST")
+            if not sent then warn("[BGSIScript] Dashboard relay is not configured or did not respond.") end
+        else
+            sendDashboardPresence("DELETE")
         end
     end,
 })
