@@ -4,7 +4,7 @@ if prior and prior.Revision == 62 and prior.UI and prior.UI.Window and prior.UI.
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 61 then
+if prior and prior.Starting and prior.Revision == 62 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 62, ScriptVersion = "v151", State = private}
+local runtime = {Starting = true, Revision = 63, ScriptVersion = "v152", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -2121,11 +2121,34 @@ local EggScanner = (function()
         if type(egg) == "string" then return egg end
     end
 
+    -- The game can render the Coming Soon display using the real "Common Egg"
+    -- model/data name. Name-only and egg-data checks therefore cannot distinguish it.
+    -- Inspect the rendered object for the actual placeholder text/markers as well.
+    local function hasComingSoonMarker(instance)
+        if typeof(instance) ~= "Instance" then return false end
+        local function marked(node)
+            if node:GetAttribute("ComingSoon") == true or node:GetAttribute("IsComingSoon") == true then
+                return true
+            end
+            if node:IsA("TextLabel") or node:IsA("TextButton") or node:IsA("TextBox") then
+                local text = tostring(node.Text or ""):lower():gsub("[%p%c]", " ")
+                text = text:match("^%s*(.-)%s*$") or text
+                if text == "coming soon" or text:find("coming soon", 1, true) then return true end
+            end
+            return false
+        end
+        if marked(instance) then return true end
+        for _, child in ipairs(instance:GetDescendants()) do
+            if marked(child) then return true end
+        end
+        return false
+    end
+
     local function validEgg(egg, name)
         if type(name) ~= "string" or name == "" then return false end
         local lower = name:lower()
-        -- "Coming Soon" reuses an egg-looking asset in the world. Never accept it,
-        -- including when it is tagged as an Egg or nested under a placeholder area.
+        -- The placeholder may literally be named "Common Egg", so validate its
+        -- rendered UI/attributes before accepting a matching data-table entry.
         if lower == "coming soon" or lower:find("coming soon", 1, true) then return false end
         if lower:find("egglock", 1, true) or lower:find("template", 1, true) or lower:find("hitbox", 1, true) then return false end
         -- Imported mesh children contain "Egg" in their names but are not eggs.
@@ -2134,6 +2157,7 @@ local EggScanner = (function()
             or lower:find("^4x") or lower:find("4x luck", 1, true)
             or (lower == name and name:find("%-egg$")) then return false end
         if typeof(egg) == "Instance" then
+            if hasComingSoonMarker(egg) then return false end
             local ancestor = egg
             while ancestor and ancestor ~= workspace do
                 local ancestorName = tostring(ancestor.Name):lower()
