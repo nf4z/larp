@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 58, ScriptVersion = "v141", State = private}
+local runtime = {Starting = true, Revision = 59, ScriptVersion = "v142", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -13303,35 +13303,78 @@ OtherTab:Button({
 -- ======================================
 OtherTab:Section({ Title = "Effects" })
 
-OtherTab:Button({
-    Title = "JMX FPS Boost (Aggressive)",
-    Desc = "Maximum FPS boost — removes shadows, meshes, particles",
-    Callback = function()
-        fpsJMX()
-    end,
-})
+-- These options are stored in the normal hub settings file and reapplied on every launch.
+local hubSettings = getgenv().HubSettings
+hubSettings.effects = type(hubSettings.effects) == "table" and hubSettings.effects or {}
+local effectSettings = hubSettings.effects
 
-OtherTab:Button({
-    Title = "Disable Particles & Materials",
-    Desc = "Removes particles, effects, and forces SmoothPlastic",
-    Callback = function()
-        fps1_DisableParticles()
-    end,
-})
+local function saveEffectSettings()
+    hubSettings.effects = effectSettings
+    getgenv().HubSettings = hubSettings
+    pcall(function()
+        writefile("qtrzip_settings.json", HttpService:JSONEncode(hubSettings))
+    end)
+end
+
+local function effectToggle(title, description, key, apply)
+    local enabled = effectSettings[key] == true
+    OtherTab:Toggle({
+        Title = title,
+        Desc = description,
+        Value = enabled,
+        Callback = function(value)
+            effectSettings[key] = value == true
+            saveEffectSettings()
+            if effectSettings[key] then
+                task.spawn(function()
+                    local ok, err = pcall(apply)
+                    if not ok then warn("[Effects] " .. title .. " failed: " .. tostring(err)) end
+                end)
+            end
+        end,
+    })
+end
+
+effectToggle(
+    "JMX FPS Boost",
+    "Maximum FPS boost — automatically applies on startup when enabled",
+    "jmxFpsBoost",
+    fpsJMX
+)
+
+effectToggle(
+    "Disable Particles & Materials",
+    "Removes particles, effects, and forces SmoothPlastic — auto-applies on startup",
+    "disableParticles",
+    fps1_DisableParticles
+)
+
+effectToggle(
+    "Remove Shadows & Textures",
+    "Removes decals, textures, and shadows — auto-applies on startup",
+    "removeShadowsTextures",
+    fps3_RemoveTextures
+)
+
+-- Apply saved options after their controls are built. Each option runs independently.
+for key, apply in pairs({
+    jmxFpsBoost = fpsJMX,
+    disableParticles = fps1_DisableParticles,
+    removeShadowsTextures = fps3_RemoveTextures,
+}) do
+    if effectSettings[key] == true then
+        task.spawn(function()
+            local ok, err = pcall(apply)
+            if not ok then warn("[Effects] Startup apply failed (" .. key .. "): " .. tostring(err)) end
+        end)
+    end
+end
 
 OtherTab:Button({
     Title = "Hide Pets & Effects",
     Desc = "Hides all pet models and effects",
     Callback = function()
         fps2_HidePets()
-    end,
-})
-
-OtherTab:Button({
-    Title = "Remove Shadows & Textures",
-    Desc = "Removes all decals, textures, and shadows",
-    Callback = function()
-        fps3_RemoveTextures()
     end,
 })
 
