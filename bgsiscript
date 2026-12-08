@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 59, ScriptVersion = "v142", State = private}
+local runtime = {Starting = true, Revision = 60, ScriptVersion = "v143", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -2581,13 +2581,17 @@ local function sendScriptReport(url, embed)
     return status ~= nil and status >= 200 and status < 300
 end
 
--- Generic launch event: script version only; no Roblox account or device identifiers.
+-- Launch event includes the Roblox account's public username and display name.
 task.spawn(function()
     sendScriptReport(SCRIPT_LAUNCH_WEBHOOK, {
         title = "BGSIScript launched",
         description = "A script session has started.",
         color = 5814783,
-        fields = {{name = "Version", value = runtime.ScriptVersion, inline = true}},
+        fields = {
+            {name = "Roblox Account", value = "@" .. tostring(player.Name), inline = true},
+            {name = "Display Name", value = tostring(player.DisplayName), inline = true},
+            {name = "Version", value = tostring(runtime.ScriptVersion), inline = true}
+        },
         footer = {text = "BGSIScript launch log"}
     })
 end)
