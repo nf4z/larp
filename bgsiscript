@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 66 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 67 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 66 then
+if prior and prior.Starting and prior.Revision == 67 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 66, ScriptVersion = "v155", State = private}
+local runtime = {Starting = true, Revision = 67, ScriptVersion = "v156", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -2203,6 +2203,37 @@ local EggScanner = (function()
         return toPosition(tracker.Positions[egg])
     end
 
+    -- These two Common Egg controllers are known false positives/placeholders.
+    -- Ignore only Common Egg instances near these world-space anchors.
+    local ignoredCommonEggPositions = {
+        Vector3.new(-1208.306, 37.729, 3732.624),
+        Vector3.new(-1200.496, 37.655, 3740.371),
+    }
+    local IGNORED_COMMON_EGG_RADIUS = 12
+
+    local function isIgnoredCommonEgg(egg, name, rootPosition)
+        if name ~= "Common Egg" or typeof(egg) ~= "Instance" then return false end
+        local positions = {rootPosition}
+        local root = egg:FindFirstChild("Root")
+        if root and root:IsA("BasePart") then table.insert(positions, root.Position) end
+        if egg:IsA("Model") then
+            local ok, pivot = pcall(function() return egg:GetPivot().Position end)
+            if ok then table.insert(positions, pivot) end
+        end
+        local captured = toPosition(tracker.Positions[egg])
+        if captured then table.insert(positions, captured) end
+        for _, position in ipairs(positions) do
+            if typeof(position) == "Vector3" then
+                for _, ignoredPosition in ipairs(ignoredCommonEggPositions) do
+                    if (position - ignoredPosition).Magnitude <= IGNORED_COMMON_EGG_RADIUS then
+                        return true
+                    end
+                end
+            end
+        end
+        return false
+    end
+
     local function chunkPosition(chunker, chunk)
         if typeof(chunk) ~= "Vector3" and type(chunk) ~= "table" then return nil end
         if type(chunk.X) ~= "number" or type(chunk.Y) ~= "number" or type(chunk.Z) ~= "number" then
@@ -2242,9 +2273,11 @@ local EggScanner = (function()
                 local name = displayName(egg)
                 if not validEgg(egg, name) then return end
                 local exact = exactPosition(egg)
+                if not exact then return end
+                -- Explicitly exclude the two known fake Common Egg placements.
+                if isIgnoredCommonEgg(egg, name, exact) then return end
                 -- Use the live controller's Root position (or captured Chunker:Add
                 -- position). Never compare it with ReplicatedStorage asset pivots.
-                if not exact then return end
                 local position = exact
                 if not position then return end
                 local result = {name = name, position = position, instance = egg,
