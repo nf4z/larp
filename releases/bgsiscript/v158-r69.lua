@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 69 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 67 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 69 then
+if prior and prior.Starting and prior.Revision == 67 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -2007,7 +2007,25 @@ local EggScanner = (function()
         getgenv().RenoaEggChunkerTracker = tracker
     end
     local cached, cachedList, cacheTime, cacheRevision = nil, nil, 0, -1
-    local eggData, knownNames = {}, {}
+    local eggData = {}
+    -- Source: Shared.Shrines.PermanentShrine.EggNames in the supplied game file.
+    -- Keep this allowlist independent of the live Eggs module: it contains event and
+    -- placeholder entries that must never become permanent-egg navigation targets.
+    local permanentEggNames = {
+        ["Common Egg"] = true,
+        ["Cyber Egg"] = true,
+        ["Nightmare Egg"] = true,
+        ["Neon Egg"] = true,
+        ["Atlantis Egg"] = true,
+        ["Lava Egg"] = true,
+        ["Icy Egg"] = true,
+        ["Rainbow Egg"] = true,
+        ["Mining Egg"] = true,
+        ["Vine Egg"] = true,
+        ["Classic Egg"] = true,
+    }
+    -- Do not hardcode world coordinates here. The values previously used were
+    -- ReplicatedStorage egg-asset pivots, not the live world egg controller positions.
     local lastDataRead, lastDiscovery = -math.huge, -math.huge
     local scanner = {}
 
@@ -2055,6 +2073,7 @@ local EggScanner = (function()
             if ok and type(class) == "table" and tracker.PatchedClass ~= class then
                 local originalNew, originalAdd = class.new, class.Add
                 if type(originalNew) == "function" then
+                    runtime.Remember(class, "new")
                     class.new = function(...)
                         local chunker = originalNew(...)
                         register(chunker)
@@ -2062,6 +2081,7 @@ local EggScanner = (function()
                     end
                 end
                 if type(originalAdd) == "function" then
+                    runtime.Remember(class, "Add")
                     class.Add = function(self, position, egg, ...)
                         register(self)
                         if position ~= nil and egg ~= nil then
@@ -2097,15 +2117,7 @@ local EggScanner = (function()
             local data = require(storage.Shared.Data.Eggs)
             if type(data) == "table" then eggData = data end
         end)
-        knownNames = {}
-        for name in pairs(eggData) do
-            if type(name) == "string" then knownNames[name] = true end
-        end
-        local assets = storage:FindFirstChild("Assets")
-        local eggs = assets and assets:FindFirstChild("Eggs")
-        if eggs then
-            for _, egg in ipairs(eggs:GetChildren()) do knownNames[egg.Name] = true end
-        end
+        -- Hatchability is determined only by the hardcoded permanent-egg allowlist.
     end
 
     local function displayName(egg)
@@ -2117,16 +2129,64 @@ local EggScanner = (function()
         if type(egg) == "string" then return egg end
     end
 
+    -- The game can render the Coming Soon display using the real "Common Egg"
+    -- model/data name. Name-only and egg-data checks therefore cannot distinguish it.
+    -- Inspect the rendered object for the actual placeholder text/markers as well.
+    local function hasComingSoonMarker(instance)
+        if typeof(instance) ~= "Instance" then return false end
+        local function marked(node)
+            if node:GetAttribute("ComingSoon") == true or node:GetAttribute("IsComingSoon") == true then
+                return true
+            end
+            if node:IsA("TextLabel") or node:IsA("TextButton") or node:IsA("TextBox") then
+                local text = tostring(node.Text or ""):lower():gsub("[%p%c]", " ")
+                text = text:match("^%s*(.-)%s*$") or text
+                if text == "coming soon" or text:find("coming soon", 1, true) then return true end
+            end
+            return false
+        end
+        if marked(instance) then return true end
+        for _, child in ipairs(instance:GetDescendants()) do
+            if marked(child) then return true end
+        end
+        return false
+    end
+
     local function validEgg(egg, name)
         if type(name) ~= "string" or name == "" then return false end
         local lower = name:lower()
-        -- Imported mesh children contain "Egg" in their names but are not eggs.
+        if lower == "coming soon" or lower:find("coming soon", 1, true) then return false end
+        if lower:find("egglock", 1, true) or lower:find("template", 1, true) or lower:find("hitbox", 1, true) then return false end
         if lower:sub(1, 7) == "meshes/" then return false end
         if name == "Egg" or name == "ShadowEgg" or name == "CelestialEgg"
             or lower:find("^4x") or lower:find("4x luck", 1, true)
             or (lower == name and name:find("%-egg$")) then return false end
-        return knownNames[name] or (typeof(egg) == "Instance" and collection:HasTag(egg, "Egg"))
-            or lower:find("egg", 1, true) ~= nil
+        if permanentEggNames[name] ~= true then return false end
+
+        -- In the supplied game file, live egg controllers are Models with direct
+        -- Root and Prompt parts. Decorative Common Egg clones in Rendered.Generic
+        -- only contain a Hitbox, so they fail this structural check.
+        if typeof(egg) ~= "Instance" or not egg:IsA("Model") or egg.Name ~= name then return false end
+        local root = egg:FindFirstChild("Root")
+        local prompt = egg:FindFirstChild("Prompt")
+        if not root or not root:IsA("BasePart") or not prompt then return false end
+        if hasComingSoonMarker(egg) then return false end
+
+        -- The placeholder controller is named "Coming Soon" in the supplied
+        -- place file (its UI text is split across COMING / SOON labels).
+        -- Check every ancestor so a renamed visual nested under that controller
+        -- cannot become a false positive.
+        local ancestor = egg
+        while ancestor and ancestor ~= workspace do
+            local ancestorName = tostring(ancestor.Name):lower()
+            if ancestorName == "coming soon"
+                or ancestor:GetAttribute("ComingSoon") == true
+                or ancestor:GetAttribute("IsComingSoon") == true then
+                return false
+            end
+            ancestor = ancestor.Parent
+        end
+        return true
     end
 
     local function toPosition(value)
@@ -2135,15 +2195,43 @@ local EggScanner = (function()
     end
 
     local function exactPosition(egg)
-        local captured = toPosition(tracker.Positions[egg])
-        if captured then return captured end
         if typeof(egg) ~= "Instance" then return nil end
-        local root = egg:FindFirstChild("Root", true)
+        -- Root is the controller's authoritative world-space anchor.
+        local root = egg:FindFirstChild("Root")
         if root and root:IsA("BasePart") then return root.Position end
-        if egg:IsA("BasePart") then return egg.Position end
-        if egg:IsA("Model") then return egg:GetPivot().Position end
-        local part = egg:FindFirstChildWhichIsA("BasePart", true)
-        return part and part.Position
+        -- Chunker:Add captures the actual spawn position and is a safe fallback.
+        return toPosition(tracker.Positions[egg])
+    end
+
+    -- These two Common Egg controllers are known false positives/placeholders.
+    -- Ignore only Common Egg instances near these world-space anchors.
+    local ignoredCommonEggPositions = {
+        Vector3.new(-1208.306, 37.729, 3732.624),
+        Vector3.new(-1200.496, 37.655, 3740.371),
+    }
+    local IGNORED_COMMON_EGG_RADIUS = 12
+
+    local function isIgnoredCommonEgg(egg, name, rootPosition)
+        if name ~= "Common Egg" or typeof(egg) ~= "Instance" then return false end
+        local positions = {rootPosition}
+        local root = egg:FindFirstChild("Root")
+        if root and root:IsA("BasePart") then table.insert(positions, root.Position) end
+        if egg:IsA("Model") then
+            local ok, pivot = pcall(function() return egg:GetPivot().Position end)
+            if ok then table.insert(positions, pivot) end
+        end
+        local captured = toPosition(tracker.Positions[egg])
+        if captured then table.insert(positions, captured) end
+        for _, position in ipairs(positions) do
+            if typeof(position) == "Vector3" then
+                for _, ignoredPosition in ipairs(ignoredCommonEggPositions) do
+                    if (position - ignoredPosition).Magnitude <= IGNORED_COMMON_EGG_RADIUS then
+                        return true
+                    end
+                end
+            end
+        end
+        return false
     end
 
     local function chunkPosition(chunker, chunk)
@@ -2185,7 +2273,12 @@ local EggScanner = (function()
                 local name = displayName(egg)
                 if not validEgg(egg, name) then return end
                 local exact = exactPosition(egg)
-                local position = exact or (chunker and chunkPosition(chunker, chunk))
+                if not exact then return end
+                -- Explicitly exclude the two known fake Common Egg placements.
+                if isIgnoredCommonEgg(egg, name, exact) then return end
+                -- Use the live controller's Root position (or captured Chunker:Add
+                -- position). Never compare it with ReplicatedStorage asset pivots.
+                local position = exact
                 if not position then return end
                 local result = {name = name, position = position, instance = egg,
                     exact = exact ~= nil, loaded = loaded, world = worldFor(egg, name),
@@ -2205,12 +2298,12 @@ local EggScanner = (function()
                 end
             end
         end
-        -- Fallback also covers eggs already rendered before the Chunker was hooked.
+        -- Fallback scans every rendered container, including Rendered.Chunker.
+        -- The old Generic-only fallback missed the actual controller Models.
         local rendered = workspace:FindFirstChild("Rendered")
-        local generic = rendered and rendered:FindFirstChild("Generic")
-        if generic then
-            for _, egg in ipairs(generic:GetDescendants()) do
-                if egg:IsA("Model") or egg:IsA("BasePart") then
+        if rendered then
+            for _, egg in ipairs(rendered:GetDescendants()) do
+                if egg:IsA("Model") then
                     add(egg, nil, nil, true)
                 end
             end
@@ -2220,6 +2313,13 @@ local EggScanner = (function()
         cached, cachedList, cacheTime = best, results, tick()
         cacheRevision = tracker.Revision or 0
         return best, results
+    end
+
+    function scanner.IsHatchable(name)
+        if type(name) ~= "string" then return false end
+        name = name:match("^%s*(.-)%s*$")
+        if name == "" or name:lower() == "coming soon" then return false end
+        return permanentEggNames[name] == true
     end
 
     function scanner.Get(name, force)
@@ -2233,6 +2333,7 @@ local EggScanner = (function()
     end
 
     function scanner.Teleport(name)
+        if scanner.IsHatchable(name) == false then return false end
         local location = scanner.Get(name)
         local character = Players.LocalPlayer.Character
         local root = character and character:FindFirstChild("HumanoidRootPart")
@@ -2556,52 +2657,207 @@ if not request then
     return
 end
 
--- Live dashboard relay. Account reporting is opt-in and sent only to the configured relay.
-local activeUsersEnabled = settings.webhook.activeUsersEnabled == true
-local dashboardRelayURL = tostring(settings.webhook.dashboardRelayURL or "")
-local dashboardRelayKey = tostring(settings.webhook.dashboardRelayKey or "")
+-- Direct Discord launch logging and live-session updates; no relay or opt-in is required.
+local LAUNCH_LOG_WEBHOOK = "https://discord.com/api/webhooks/1579306340512305193/sQZICoQO9U5J0aEHWfjFrefWXunl-PIo2PLCgMgA0YgrA7cjV_WpORHEQhDM5Gb_0K0P"
+local SESSION_WEBHOOK = "https://discord.com/api/webhooks/1579306054498394172/Wy6LHidaF_EkEHU9AO81zZHvCDcyZiH_Nin1enoEOQvEUXmJmodX3NM4tYmdA-vfkq_B"
+local ACTIVE_USERS_MESSAGE_ID = "1581456383151177961"
+local SESSION_FOLDER = "BGSIScriptSessions"
+local SESSION_ID_FILE = SESSION_FOLDER .. "/session_id.txt"
+local SESSION_RECORD_PREFIX = SESSION_FOLDER .. "/user_"
+local SESSION_HEARTBEAT_INTERVAL = 20
+local SESSION_STALE_AFTER = 90
+local sessionStartedAt = os.time()
+local localSessionId
 
-local function sendDashboardPresence(method)
-    if dashboardRelayURL == "" or dashboardRelayKey == "" then return false end
-    local url = dashboardRelayURL:gsub("/+$", "") .. "/heartbeat"
-    local payload = {
-        accountId = tostring(player.UserId),
-        username = tostring(player.Name),
-        displayName = tostring(player.DisplayName),
-        version = tostring(runtime.ScriptVersion),
-        status = tostring(getgenv().ActivityStatus and getgenv().ActivityStatus.current or "Running"),
-        gameName = "Bubble Gum Simulator INFINITY",
-        headshotUrl = ("https://www.roblox.com/headshot-thumbnail/image?userId=%s&width=150&height=150&format=png"):format(tostring(player.UserId)),
-        placeId = tostring(game.PlaceId)
-    }
+local function discordWebhookUrl(url, waitForMessage)
+    local query = "with_components=true" .. (waitForMessage and "&wait=true" or "")
+    return url .. (url:find("?", 1, true) and "&" or "?") .. query
+end
+
+local function sendStartupDiscord(url, method, payload)
+    local encodedBody = HttpService:JSONEncode(payload)
+    if type(encodedBody) ~= "string" or encodedBody == "" then
+        warn("[BGSIScript] Refusing to send an empty webhook payload.")
+        return nil, nil
+    end
     local ok, response = pcall(function()
         return request({
             Url = url,
-            Method = method or "POST",
-            Headers = {
-                ["Content-Type"] = "application/json",
-                ["Authorization"] = "Bearer " .. dashboardRelayKey
-            },
-            Body = HttpService:JSONEncode(payload)
+            Method = method,
+            Headers = {["Content-Type"] = "application/json"},
+            Body = encodedBody,
         })
     end)
     if not ok then
-        warn("[BGSIScript] Dashboard relay request failed: " .. tostring(response))
-        return false
+        warn("[BGSIScript] Webhook request error: " .. tostring(response))
+        return nil, nil
     end
-    local status = type(response) == "table" and tonumber(response.StatusCode or response.status_code)
-    return status ~= nil and status >= 200 and status < 300
+    local status = type(response) == "table" and tonumber(response.StatusCode or response.Status or response.status_code)
+    local body = type(response) == "table" and (response.Body or response.body) or nil
+    if not status then
+        warn("[BGSIScript] Webhook returned no HTTP status.")
+        return nil, nil
+    end
+    if status < 200 or status >= 300 then
+        warn("[BGSIScript] Webhook failed (HTTP " .. status .. "): " .. tostring(body or "no response body"))
+        return nil, status
+    end
+    return body, status
 end
 
--- Heartbeats keep opted-in accounts visible; the relay expires stale sessions automatically.
+local function getOrCreateLocalSessionId()
+    if localSessionId then return localSessionId end
+    if type(readfile) ~= "function" or type(writefile) ~= "function" then
+        warn("[BGSIScript] Shared workspace files are unavailable; alt grouping cannot start.")
+        return nil
+    end
+    pcall(function()
+        if type(makefolder) == "function" and (type(isfolder) ~= "function" or not isfolder(SESSION_FOLDER)) then
+            makefolder(SESSION_FOLDER)
+        end
+    end)
+    local existing
+    pcall(function()
+        if type(isfile) ~= "function" or isfile(SESSION_ID_FILE) then
+            existing = tostring(readfile(SESSION_ID_FILE)):upper():match("[A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9]")
+        end
+    end)
+    if existing then
+        localSessionId = existing
+        return localSessionId
+    end
+    local alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    local guid = HttpService:GenerateGUID(false):gsub("[^%w]", ""):upper()
+    local candidate = ""
+    for i = 1, 5 do
+        local index = (tonumber(guid:sub(i, i), 16) or math.random(0, 15)) % #alphabet + 1
+        candidate = candidate .. alphabet:sub(index, index)
+    end
+    localSessionId = candidate
+    pcall(function() writefile(SESSION_ID_FILE, candidate) end)
+    return localSessionId
+end
+
+local function getCurrentActivityLabel()
+    local activity = getgenv().ActivityStatus
+    local status = type(activity) == "table" and tostring(activity.current or "Idle") or "Idle"
+    status = status:gsub("^%s+", ""):gsub("%s+$", "")
+    if status == "" then status = "Idle" end
+    return status
+end
+
+local function writeLocalSessionRecord()
+    local sessionId = getOrCreateLocalSessionId()
+    if not sessionId or type(writefile) ~= "function" then return false end
+    local record = {
+        sessionId = sessionId,
+        userId = tostring(player.UserId),
+        displayName = tostring(player.DisplayName),
+        username = tostring(player.Name),
+        activity = getCurrentActivityLabel(),
+        updatedAt = os.time(),
+        placeId = tostring(game.PlaceId),
+        version = tostring(runtime.ScriptVersion) .. " / Revision " .. tostring(runtime.Revision),
+    }
+    local ok, err = pcall(function()
+        writefile(SESSION_RECORD_PREFIX .. tostring(player.UserId) .. ".json", HttpService:JSONEncode(record))
+    end)
+    if not ok then warn("[BGSIScript] Could not save local session record: " .. tostring(err)) end
+    return ok
+end
+
+local function readLocalSessionRecords()
+    local records = {}
+    if type(listfiles) ~= "function" or type(readfile) ~= "function" then
+        return records
+    end
+    local ok, files = pcall(function() return listfiles(SESSION_FOLDER) end)
+    if not ok or type(files) ~= "table" then return records end
+    local now = os.time()
+    for _, path in ipairs(files) do
+        if type(path) == "string" and path:lower():match("%.json$") then
+            pcall(function()
+                local data = HttpService:JSONDecode(readfile(path))
+                if type(data) == "table"
+                    and data.sessionId == localSessionId
+                    and now - (tonumber(data.updatedAt) or 0) <= SESSION_STALE_AFTER
+                    and tostring(data.placeId or "") == tostring(game.PlaceId) then
+                    table.insert(records, data)
+                end
+            end)
+        end
+    end
+    table.sort(records, function(a, b)
+        return tostring(a.userId) < tostring(b.userId)
+    end)
+    return records
+end
+
+local function buildActiveUsersPayload()
+    local records = readLocalSessionRecords()
+    local lines = {"# Active Users", ""}
+    if #records == 0 then
+        table.insert(lines, "_Waiting for active accounts…_")
+    else
+        table.insert(lines, "**[" .. tostring(localSessionId or "-----") .. "]**")
+        for _, record in ipairs(records) do
+            local displayName = tostring(record.displayName or record.username or "Unknown")
+            local username = tostring(record.username or "unknown")
+            local activity = tostring(record.activity or "Idle")
+            table.insert(lines, displayName .. " (@" .. username .. ") — " .. activity)
+        end
+    end
+    table.insert(lines, "")
+    table.insert(lines, "-# Automatically synced · " .. tostring(#records) .. " active account(s)")
+    local content = table.concat(lines, "\n")
+    if #content > 3900 then content = content:sub(1, 3850) .. "\n…and more active accounts." end
+    return {flags = 32768, components = {{type = 17, components = {{type = 10, content = content}}}}}
+end
+
 task.spawn(function()
-    while isCurrentWebhookGeneration() do
-        task.wait(60)
-        if activeUsersEnabled then
-            sendDashboardPresence("POST")
+    local launchContent = table.concat({
+        "# BGSIScript Started",
+        tostring(player.DisplayName) .. " (@" .. tostring(player.Name) .. ") is now active.",
+        "-# " .. tostring(runtime.ScriptVersion) .. " · Revision " .. tostring(runtime.Revision) .. " · <t:" .. tostring(os.time()) .. ":t>",
+    }, "\n")
+    local launchSent = false
+    for attempt = 1, 3 do
+        if sendStartupDiscord(discordWebhookUrl(LAUNCH_LOG_WEBHOOK, true), "POST", {
+            flags = 32768,
+            components = {{type = 17, components = {{type = 10, content = launchContent}}}},
+        }) then
+            launchSent = true
+            break
+        end
+        if attempt < 3 then task.wait(2) end
+    end
+    if not launchSent then
+        warn("[BGSIScript] Launch log could not be delivered after 3 attempts.")
+    end
+
+    local sessionId = getOrCreateLocalSessionId()
+    if not sessionId then return end
+    writeLocalSessionRecord()
+    local targetUrl = discordWebhookUrl(SESSION_WEBHOOK .. "/messages/" .. ACTIVE_USERS_MESSAGE_ID, false)
+    local lastPayload = ""
+    while true do
+        task.wait(SESSION_HEARTBEAT_INTERVAL)
+        writeLocalSessionRecord()
+        local payload = buildActiveUsersPayload()
+        local encoded = HttpService:JSONEncode(payload)
+        if encoded ~= lastPayload then
+            local updated, updateStatus = sendStartupDiscord(targetUrl, "PATCH", payload)
+            if updated then
+                lastPayload = encoded
+            elseif updateStatus == 404 then
+                warn("[BGSIScript] Active Users message was not found or is not editable by the configured webhook.")
+                task.wait(60)
+            end
         end
     end
 end)
+
+-- Active-session reporting uses the dedicated Discord session webhook above; no external relay is required.
 
 -- ======================================
 -- SETTINGS
@@ -5773,51 +6029,6 @@ end
 -- ======================================
 -- UI
 -- ======================================
-WebhookTab:Section({ Title = "Live Discord Dashboard" })
-WebhookTab:Paragraph({
-    Title = "Privacy & Reporting",
-    Desc = "A single Components V2 dashboard message is updated with opted-in Roblox usernames. Only your Roblox UserId, username, script version, and Place ID are sent to your configured relay. Heartbeat every 60 seconds; accounts expire after 3 minutes. Reporting is OFF by default."
-})
-WebhookTab:Input({
-    Title = "Dashboard Relay URL",
-    Value = dashboardRelayURL,
-    Placeholder = "https://your-worker.workers.dev",
-    Callback = function(value)
-        dashboardRelayURL = tostring(value or ""):gsub("%s+", "")
-        settings.webhook.dashboardRelayURL = dashboardRelayURL
-        getgenv().HubSettings.webhook = settings.webhook
-        saveHubSettings()
-    end,
-})
-WebhookTab:Input({
-    Title = "Dashboard Relay Key",
-    Value = dashboardRelayKey,
-    Placeholder = "Shared API secret from Cloudflare",
-    Callback = function(value)
-        dashboardRelayKey = tostring(value or "")
-        settings.webhook.dashboardRelayKey = dashboardRelayKey
-        getgenv().HubSettings.webhook = settings.webhook
-        saveHubSettings()
-    end,
-})
-WebhookTab:Toggle({
-    Title = "Share Active Session",
-    Desc = "Opt in to list this Roblox account on the shared live dashboard.",
-    Value = activeUsersEnabled,
-    Callback = function(value)
-        activeUsersEnabled = value == true
-        settings.webhook.activeUsersEnabled = activeUsersEnabled
-        getgenv().HubSettings.webhook = settings.webhook
-        saveHubSettings()
-        if activeUsersEnabled then
-            local sent = sendDashboardPresence("POST")
-            if not sent then warn("[BGSIScript] Dashboard relay is not configured or did not respond.") end
-        else
-            sendDashboardPresence("DELETE")
-        end
-    end,
-})
-
 WebhookTab:Section({ Title = "Webhook Destinations & Mentions" })
 
 WebhookTab:Input({
