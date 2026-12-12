@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.12.5.2"
+activeStates.BGSI_Lite_ScriptVersion = "2026.12.12.1"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,13 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.12.12.1",
+		releasedAt = "December 12, 2026",
+		notes = {
+			{ title = "Rust app connects automatically", description = "Larp finds the Rust app's local relay and sends live account updates without manual port setup.", icon = "server" },
+		},
+	},
 	{
 		version = "2026.12.5.2",
 		releasedAt = "December 5, 2026",
