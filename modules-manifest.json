@@ -1,5 +1,5 @@
 {
-  "version": "2026.12.12.1",
+  "version": "2026.12.12.2",
   "modules": {
     "core": {
       "path": "modules/core/f1b853368ef2f4aad7f3.lua",
@@ -8,7 +8,7 @@
     },
     "changelog": {
       "path": "modules/changelog/1e672208a71d5ebc3f57.lua",
-      "bytes": 92199,
+      "bytes": 92463,
       "blocks": 1
     },
     "main": {
