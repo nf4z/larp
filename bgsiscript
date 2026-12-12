@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 50 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 64 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 50 then
+if prior and prior.Starting and prior.Revision == 64 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 62, ScriptVersion = "v145", State = private}
+local runtime = {Starting = true, Revision = 64, ScriptVersion = "v153", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -2007,7 +2007,23 @@ local EggScanner = (function()
         getgenv().RenoaEggChunkerTracker = tracker
     end
     local cached, cachedList, cacheTime, cacheRevision = nil, nil, 0, -1
-    local eggData, knownNames = {}, {}
+    local eggData = {}
+    -- Source: Shared.Shrines.PermanentShrine.EggNames in the supplied game file.
+    -- Keep this allowlist independent of the live Eggs module: it contains event and
+    -- placeholder entries that must never become permanent-egg navigation targets.
+    local permanentEggNames = {
+        ["Common Egg"] = true,
+        ["Cyber Egg"] = true,
+        ["Nightmare Egg"] = true,
+        ["Neon Egg"] = true,
+        ["Atlantis Egg"] = true,
+        ["Lava Egg"] = true,
+        ["Icy Egg"] = true,
+        ["Rainbow Egg"] = true,
+        ["Mining Egg"] = true,
+        ["Vine Egg"] = true,
+        ["Classic Egg"] = true,
+    }
     local lastDataRead, lastDiscovery = -math.huge, -math.huge
     local scanner = {}
 
@@ -2099,15 +2115,7 @@ local EggScanner = (function()
             local data = require(storage.Shared.Data.Eggs)
             if type(data) == "table" then eggData = data end
         end)
-        knownNames = {}
-        for name in pairs(eggData) do
-            if type(name) == "string" then knownNames[name] = true end
-        end
-        local assets = storage:FindFirstChild("Assets")
-        local eggs = assets and assets:FindFirstChild("Eggs")
-        if eggs then
-            for _, egg in ipairs(eggs:GetChildren()) do knownNames[egg.Name] = true end
-        end
+        -- Hatchability is determined only by the hardcoded permanent-egg allowlist.
     end
 
     local function displayName(egg)
@@ -2119,16 +2127,60 @@ local EggScanner = (function()
         if type(egg) == "string" then return egg end
     end
 
+    -- The game can render the Coming Soon display using the real "Common Egg"
+    -- model/data name. Name-only and egg-data checks therefore cannot distinguish it.
+    -- Inspect the rendered object for the actual placeholder text/markers as well.
+    local function hasComingSoonMarker(instance)
+        if typeof(instance) ~= "Instance" then return false end
+        local function marked(node)
+            if node:GetAttribute("ComingSoon") == true or node:GetAttribute("IsComingSoon") == true then
+                return true
+            end
+            if node:IsA("TextLabel") or node:IsA("TextButton") or node:IsA("TextBox") then
+                local text = tostring(node.Text or ""):lower():gsub("[%p%c]", " ")
+                text = text:match("^%s*(.-)%s*$") or text
+                if text == "coming soon" or text:find("coming soon", 1, true) then return true end
+            end
+            return false
+        end
+        if marked(instance) then return true end
+        for _, child in ipairs(instance:GetDescendants()) do
+            if marked(child) then return true end
+        end
+        return false
+    end
+
     local function validEgg(egg, name)
         if type(name) ~= "string" or name == "" then return false end
         local lower = name:lower()
+        -- The placeholder may literally be named "Common Egg", so validate its
+        -- rendered UI/attributes before accepting a matching data-table entry.
+        if lower == "coming soon" or lower:find("coming soon", 1, true) then return false end
         if lower:find("egglock", 1, true) or lower:find("template", 1, true) or lower:find("hitbox", 1, true) then return false end
         -- Imported mesh children contain "Egg" in their names but are not eggs.
         if lower:sub(1, 7) == "meshes/" then return false end
         if name == "Egg" or name == "ShadowEgg" or name == "CelestialEgg"
             or lower:find("^4x") or lower:find("4x luck", 1, true)
             or (lower == name and name:find("%-egg$")) then return false end
-        return knownNames[name] or (typeof(egg) == "Instance" and collection:HasTag(egg, "Egg"))
+        if permanentEggNames[name] ~= true then return false end
+        -- The game's real world egg controller is the instance named by the egg
+        -- entry and has Root + Prompt children. Its rendered visual is cloned from
+        -- ReplicatedStorage.Assets.Eggs (Coming Soon deliberately clones Common Egg)
+        -- and must not be mistaken for a real hatchable egg.
+        if typeof(egg) ~= "Instance" or egg.Name ~= name then return false end
+        if not egg:FindFirstChild("Root") or not egg:FindFirstChild("Prompt") then return false end
+        if hasComingSoonMarker(egg) then return false end
+        local ancestor = egg
+        while ancestor and ancestor ~= workspace do
+            local ancestorName = tostring(ancestor.Name):lower()
+            if ancestorName == "coming soon"
+                or ancestor:GetAttribute("ComingSoon") == true
+                or ancestor:GetAttribute("IsComingSoon") == true then
+                return false
+            end
+            ancestor = ancestor.Parent
+        end
+        return true
     end
 
     local function toPosition(value)
@@ -2224,6 +2276,13 @@ local EggScanner = (function()
         return best, results
     end
 
+    function scanner.IsHatchable(name)
+        if type(name) ~= "string" then return false end
+        name = name:match("^%s*(.-)%s*$")
+        if name == "" or name:lower() == "coming soon" then return false end
+        return permanentEggNames[name] == true
+    end
+
     function scanner.Get(name, force)
         local best = scanner.Scan(force)
         return best[name]
@@ -2235,6 +2294,7 @@ local EggScanner = (function()
     end
 
     function scanner.Teleport(name)
+        if scanner.IsHatchable(name) == false then return false end
         local location = scanner.Get(name)
         local character = Players.LocalPlayer.Character
         local root = character and character:FindFirstChild("HumanoidRootPart")
@@ -2558,98 +2618,49 @@ if not request then
     return
 end
 
--- Script telemetry destinations. Active-user identity reporting is OFF until enabled by the user.
-local SCRIPT_LAUNCH_WEBHOOK = "https://discord.com/api/webhooks/1579306340512305193/sQZICoQO9U5J0aEHWfjFrefWXunl-PIo2PLCgMgA0YgrA7cjV_WpORHEQhDM5Gb_0K0P"
-local ACTIVE_USERS_WEBHOOK = "https://discord.com/api/webhooks/1579306054498394172/Wy6LHidaF_EkEHU9AO81zZHvCDcyZiH_Nin1enoEOQvEUXmJmodX3NM4tYmdA-vfkq_Q"
+-- Live dashboard relay. Account reporting is opt-in and sent only to the configured relay.
 local activeUsersEnabled = settings.webhook.activeUsersEnabled == true
+local dashboardRelayURL = tostring(settings.webhook.dashboardRelayURL or "")
+local dashboardRelayKey = tostring(settings.webhook.dashboardRelayKey or "")
 
-local function sendScriptReport(url, embed)
-    if type(url) ~= "string" or url == "" then return false end
-    local ok, response = pcall(function()
-        return request({
-            Url = url,
-            Method = "POST",
-            Headers = {["Content-Type"] = "application/json"},
-            Body = HttpService:JSONEncode({embeds = {embed}})
-        })
-    end)
-    if not ok then
-        warn("[BGSIScript] Reporting request failed: " .. tostring(response))
-        return false
-    end
-    local status = type(response) == "table" and tonumber(response.StatusCode or response.status_code)
-    return status ~= nil and status >= 200 and status < 300
-end
-
--- Components V2 launch report. Keep the legacy embed helper for pet/activity notifications.
-local function sendScriptComponentReport(url, components)
-    if type(url) ~= "string" or url == "" then return false end
-    local ok, response = pcall(function()
-        return request({
-            Url = url,
-            Method = "POST",
-            Headers = {["Content-Type"] = "application/json"},
-            Body = HttpService:JSONEncode({
-                flags = 32768,
-                components = {
-                    {
-                        type = 17,
-                        components = components
-                    }
-                }
-            })
-        })
-    end)
-    if not ok then
-        warn("[BGSIScript] Launch report failed: " .. tostring(response))
-        return false
-    end
-    local status = type(response) == "table" and tonumber(response.StatusCode or response.status_code)
-    if status == 429 then
-        warn("[BGSIScript] Launch report rate limited by Discord.")
-    elseif status and (status < 200 or status >= 300) then
-        warn("[BGSIScript] Launch report rejected: HTTP " .. tostring(status))
-    end
-    return status ~= nil and status >= 200 and status < 300
-end
-
--- Launch event includes the account identity and useful runtime/session context.
-task.spawn(function()
-    local accountName = tostring(player.Name)
-    local displayName = tostring(player.DisplayName)
-    local accountId = tostring(player.UserId)
-    local placeId = tostring(game.PlaceId)
-    local jobId = tostring(game.JobId)
-    local startedAt = os.time()
-    local components = {
-        {type = 10, content = "# **BGSIScript launched**"},
-        {type = 10, content = "A new script session has started. The details below identify this Roblox account and runtime."},
-        {type = 14, divider = true, spacing = 2},
-        {type = 10, content = "### **Roblox account**\n**" .. displayName .. "** (@" .. accountName .. ")\nUser ID: `" .. accountId .. "`"},
-        {type = 14, divider = true, spacing = 1},
-        {type = 10, content = "### **Session details**\n**Script version** · `" .. tostring(runtime.ScriptVersion) .. "`\n**Place ID** · `" .. placeId .. "`\n**Job ID** · `" .. (jobId ~= "" and jobId or "Studio / unavailable") .. "`\n**Started** · <t:" .. tostring(startedAt) .. ":F> (<t:" .. tostring(startedAt) .. ":R>)"},
-        {type = 14, divider = true, spacing = 1},
-        {type = 10, content = " <t:" .. tostring(startedAt) .. ":R> · BGSIScript launch log"}
+local function sendDashboardPresence(method)
+    if dashboardRelayURL == "" or dashboardRelayKey == "" then return false end
+    local url = dashboardRelayURL:gsub("/+$", "") .. "/heartbeat"
+    local payload = {
+        accountId = tostring(player.UserId),
+        username = tostring(player.Name),
+        displayName = tostring(player.DisplayName),
+        version = tostring(runtime.ScriptVersion),
+        status = tostring(getgenv().ActivityStatus and getgenv().ActivityStatus.current or "Running"),
+        gameName = "Bubble Gum Simulator INFINITY",
+        headshotUrl = ("https://www.roblox.com/headshot-thumbnail/image?userId=%s&width=150&height=150&format=png"):format(tostring(player.UserId)),
+        placeId = tostring(game.PlaceId)
     }
-    sendScriptComponentReport(SCRIPT_LAUNCH_WEBHOOK, components)
-end)
+    local ok, response = pcall(function()
+        return request({
+            Url = url,
+            Method = method or "POST",
+            Headers = {
+                ["Content-Type"] = "application/json",
+                ["Authorization"] = "Bearer " .. dashboardRelayKey
+            },
+            Body = HttpService:JSONEncode(payload)
+        })
+    end)
+    if not ok then
+        warn("[BGSIScript] Dashboard relay request failed: " .. tostring(response))
+        return false
+    end
+    local status = type(response) == "table" and tonumber(response.StatusCode or response.status_code)
+    return status ~= nil and status >= 200 and status < 300
+end
 
--- Active-user reporting sends the Roblox username only after the user enables it below.
+-- Heartbeats keep opted-in accounts visible; the relay expires stale sessions automatically.
 task.spawn(function()
-    while runtime.Active ~= false and getgenv()._BGSI_TestHub == runtime do
-        task.wait(300)
+    while isCurrentWebhookGeneration() do
+        task.wait(60)
         if activeUsersEnabled then
-            sendScriptReport(ACTIVE_USERS_WEBHOOK, {
-                title = "BGSIScript active session",
-                description = "An opted-in user is currently running the script.",
-                color = 5814783,
-                fields = {
-                    {name = "Roblox User", value = tostring(player.Name), inline = true},
-                    {name = "Version", value = tostring(runtime.ScriptVersion), inline = true},
-                    {name = "Place ID", value = tostring(game.PlaceId), inline = true}
-                },
-                footer = {text = "Active session heartbeat"}
-            })
+            sendDashboardPresence("POST")
         end
     end
 end)
@@ -2915,7 +2926,7 @@ local function getWebhookHatchEggName(pet, petName, petInfo)
             return nil
         end
         value = value:match("^%s*(.-)%s*$")
-        return value ~= "" and value ~= "Unknown" and value or nil
+        return value ~= "" and value ~= "Unknown" and value:lower() ~= "coming soon" and value or nil
     end
 
     local explicitEgg = normalizeEggName(getValue(pet, { "Egg", "EggName", "SourceEgg" }, 0))
@@ -4480,7 +4491,7 @@ function getWebhookHatchEggName(petEntry, petInfo, eventName, hatchResult)
 		if type(value) == "table" then value = value.Name or value.EggName end
 		if type(value) ~= "string" then return nil end
 		value = value:match("^%s*(.-)%s*$")
-		if value ~= "" and value ~= "Unknown" then return value end
+		if value ~= "" and value ~= "Unknown" and value:lower() ~= "coming soon" then return value end
 	end
 	local explicit = eggName(activeStates.BGSI_Lite_GetHatchPetValue(petEntry, {"Egg", "EggName", "SourceEgg"}))
 	if explicit then return explicit end
@@ -5824,14 +5835,36 @@ end
 -- ======================================
 -- UI
 -- ======================================
-WebhookTab:Section({ Title = "Script Reporting" })
+WebhookTab:Section({ Title = "Live Discord Dashboard" })
 WebhookTab:Paragraph({
     Title = "Privacy & Reporting",
-    Desc = "Launches sends only the script version. Active Users reporting is OFF by default. If enabled, your Roblox username, script version, and game Place ID are sent to the script's Discord Active Users channel every 5 minutes. You can turn it off at any time."
+    Desc = "A single Components V2 dashboard message is updated with opted-in Roblox usernames. Only your Roblox UserId, username, script version, and Place ID are sent to your configured relay. Heartbeat every 60 seconds; accounts expire after 3 minutes. Reporting is OFF by default."
+})
+WebhookTab:Input({
+    Title = "Dashboard Relay URL",
+    Value = dashboardRelayURL,
+    Placeholder = "https://your-worker.workers.dev",
+    Callback = function(value)
+        dashboardRelayURL = tostring(value or ""):gsub("%s+", "")
+        settings.webhook.dashboardRelayURL = dashboardRelayURL
+        getgenv().HubSettings.webhook = settings.webhook
+        saveHubSettings()
+    end,
+})
+WebhookTab:Input({
+    Title = "Dashboard Relay Key",
+    Value = dashboardRelayKey,
+    Placeholder = "Shared API secret from Cloudflare",
+    Callback = function(value)
+        dashboardRelayKey = tostring(value or "")
+        settings.webhook.dashboardRelayKey = dashboardRelayKey
+        getgenv().HubSettings.webhook = settings.webhook
+        saveHubSettings()
+    end,
 })
 WebhookTab:Toggle({
     Title = "Share Active Session",
-    Desc = "Opt in to show your Roblox username in the Active Users Discord channel.",
+    Desc = "Opt in to list this Roblox account on the shared live dashboard.",
     Value = activeUsersEnabled,
     Callback = function(value)
         activeUsersEnabled = value == true
@@ -5839,17 +5872,10 @@ WebhookTab:Toggle({
         getgenv().HubSettings.webhook = settings.webhook
         saveHubSettings()
         if activeUsersEnabled then
-            sendScriptReport(ACTIVE_USERS_WEBHOOK, {
-                title = "BGSIScript active session",
-                description = "An opted-in user is currently running the script.",
-                color = 5814783,
-                fields = {
-                    {name = "Roblox User", value = tostring(player.Name), inline = true},
-                    {name = "Version", value = tostring(runtime.ScriptVersion), inline = true},
-                    {name = "Place ID", value = tostring(game.PlaceId), inline = true}
-                },
-                footer = {text = "Active session started"}
-            })
+            local sent = sendDashboardPresence("POST")
+            if not sent then warn("[BGSIScript] Dashboard relay is not configured or did not respond.") end
+        else
+            sendDashboardPresence("DELETE")
         end
     end,
 })
@@ -11296,6 +11322,13 @@ end
 
 local function getActiveQuests(filter)
     local data = LocalData:Get()
+    local function questEggName(value)
+        if type(value) == "table" then value = value.EggName or value.Egg or value.Name end
+        if type(value) ~= "string" then return nil end
+        value = value:match("^%s*(.-)%s*$")
+        if value == "" or value:lower() == "coming soon" then return nil end
+        return value
+    end
     local quests = {}
     if data and data.Quests then
         for _, quest in pairs(data.Quests) do
@@ -11309,7 +11342,7 @@ local function getActiveQuests(filter)
                             type = task.Type,
                             amount = task.Amount or 0,
                             rarity = task.Rarity,
-                            egg = task.Egg,
+                            egg = questEggName(task.Egg),
                             currency = task.Currency or (task.Item and task.Item.Currency),
                         })
                     end
@@ -11334,6 +11367,10 @@ local function getAvailableCrate()
 end
 
 local function teleportToQuestEgg(name)
+    if EggScanner.IsHatchable(name) == false then
+        warn("[Quest] Refusing non-hatchable egg target: " .. tostring(name))
+        return false
+    end
     for attempt = 1, 20 do
         if EggScanner.Teleport(name) then return true end
         task.wait(0.5)
@@ -11370,7 +11407,13 @@ local function completeQuest(quest)
         restorePosition(prevPos)
         
     elseif quest.type == "Hatch" then
-        if quest.egg then
+        if quest.egg and EggScanner.IsHatchable(quest.egg) == false then
+            skippedQuests[quest.id] = true
+            getgenv().questActive = false
+            getgenv().questEgg = nil
+            warn("[Quest] Skipping unavailable/placeholder egg: " .. tostring(quest.egg))
+            return
+        elseif quest.egg then
             local eggName = quest.egg
             getgenv().questEgg = eggName
             local prevPos = savePosition()
@@ -11382,7 +11425,7 @@ local function completeQuest(quest)
             end
             task.wait(0.5)
             while true do
-                pcall(function() Remote:InvokeServer("HatchEgg", eggName, HATCH_AMOUNT) end)
+                pcall(function() Remote:FireServer("HatchEgg", eggName, HATCH_AMOUNT) end)
                 task.wait(1)
                 local newQuests = getActiveQuests(quest.id:match("^(.-)%d+$") or "")
                 local stillActive = false
@@ -11403,7 +11446,7 @@ local function completeQuest(quest)
             end
             task.wait(0.5)
             while true do
-                pcall(function() Remote:InvokeServer("HatchEgg", "Spikey Egg", HATCH_AMOUNT) end)
+                pcall(function() Remote:FireServer("HatchEgg", "Spikey Egg", HATCH_AMOUNT) end)
                 task.wait(1)
                 local newQuests = getActiveQuests(quest.id:match("^(.-)%d+$") or "")
                 local stillActive = false
@@ -11603,6 +11646,11 @@ local function questLoop(filter)
                 -- Never dispatch a task type this runner does not implement.
                 if q.type ~= "Bubbles" and q.type ~= "Hatch" and q.type ~= "Collect" then continue end
                 if q.type == "Hatch" and not q.egg and not q.rarity then
+                    continue
+                elseif q.type == "Hatch" and q.egg and EggScanner.IsHatchable(q.egg) == false then
+                    -- A Coming Soon placeholder is not a real egg. Do not repeatedly
+                    -- select it or silently substitute Common Egg for the quest.
+                    skippedQuests[q.id] = true
                     continue
                 elseif q.type == "Collect" and curr:lower():find("pearl") and skippedQuests[q.id] then
                     continue
@@ -13345,78 +13393,35 @@ OtherTab:Button({
 -- ======================================
 OtherTab:Section({ Title = "Effects" })
 
--- These options are stored in the normal hub settings file and reapplied on every launch.
-local hubSettings = getgenv().HubSettings
-hubSettings.effects = type(hubSettings.effects) == "table" and hubSettings.effects or {}
-local effectSettings = hubSettings.effects
+OtherTab:Button({
+    Title = "JMX FPS Boost (Aggressive)",
+    Desc = "Maximum FPS boost — removes shadows, meshes, particles",
+    Callback = function()
+        fpsJMX()
+    end,
+})
 
-local function saveEffectSettings()
-    hubSettings.effects = effectSettings
-    getgenv().HubSettings = hubSettings
-    pcall(function()
-        writefile("qtrzip_settings.json", HttpService:JSONEncode(hubSettings))
-    end)
-end
-
-local function effectToggle(title, description, key, apply)
-    local enabled = effectSettings[key] == true
-    OtherTab:Toggle({
-        Title = title,
-        Desc = description,
-        Value = enabled,
-        Callback = function(value)
-            effectSettings[key] = value == true
-            saveEffectSettings()
-            if effectSettings[key] then
-                task.spawn(function()
-                    local ok, err = pcall(apply)
-                    if not ok then warn("[Effects] " .. title .. " failed: " .. tostring(err)) end
-                end)
-            end
-        end,
-    })
-end
-
-effectToggle(
-    "JMX FPS Boost",
-    "Maximum FPS boost — automatically applies on startup when enabled",
-    "jmxFpsBoost",
-    fpsJMX
-)
-
-effectToggle(
-    "Disable Particles & Materials",
-    "Removes particles, effects, and forces SmoothPlastic — auto-applies on startup",
-    "disableParticles",
-    fps1_DisableParticles
-)
-
-effectToggle(
-    "Remove Shadows & Textures",
-    "Removes decals, textures, and shadows — auto-applies on startup",
-    "removeShadowsTextures",
-    fps3_RemoveTextures
-)
-
--- Apply saved options after their controls are built. Each option runs independently.
-for key, apply in pairs({
-    jmxFpsBoost = fpsJMX,
-    disableParticles = fps1_DisableParticles,
-    removeShadowsTextures = fps3_RemoveTextures,
-}) do
-    if effectSettings[key] == true then
-        task.spawn(function()
-            local ok, err = pcall(apply)
-            if not ok then warn("[Effects] Startup apply failed (" .. key .. "): " .. tostring(err)) end
-        end)
-    end
-end
+OtherTab:Button({
+    Title = "Disable Particles & Materials",
+    Desc = "Removes particles, effects, and forces SmoothPlastic",
+    Callback = function()
+        fps1_DisableParticles()
+    end,
+})
 
 OtherTab:Button({
     Title = "Hide Pets & Effects",
     Desc = "Hides all pet models and effects",
     Callback = function()
         fps2_HidePets()
+    end,
+})
+
+OtherTab:Button({
+    Title = "Remove Shadows & Textures",
+    Desc = "Removes all decals, textures, and shadows",
+    Callback = function()
+        fps3_RemoveTextures()
     end,
 })
 
@@ -15139,7 +15144,9 @@ end
                     for _, value in ipairs(folder and folder:GetChildren() or {}) do
                         if value:IsA("ValueBase") then leaderstats[value.Name] = tostring(value.Value) end
                     end
-                    table.insert(list, {userId = tostring(other.UserId), username = other.Name, displayName = other.DisplayName, leaderstats = leaderstats})
+                    table.insert(list, {userId = tostring(other.UserId), username = other.Name, displayName = other.DisplayName,
+                        headshotUrl = ("https://www.roblox.com/headshot-thumbnail/image?userId=%s&width=150&height=150&format=png"):format(tostring(other.UserId)),
+                        leaderstats = leaderstats})
                 end
                 return list
             end
@@ -15254,17 +15261,18 @@ end
                 task.wait(5)
                 while runtime.Active and actualGlobals._BGSI_TestHub == runtime do
                     local key = dashboardKey()
-                    local profile = data()
+                    local profile = data() or {} -- Keep presence heartbeats alive while profile data loads.
                     if profile then
                         local rate = hatchRate(profile)
                         local hatching = os.clock() - lastHatchAt < 15 or rate > 0
                         local sentHatches = #pendingHatches
                         local payload = {
                             protocolVersion = 2, script = "bgsiscript", scriptVersion = runtime.ScriptVersion,
-                            userId = tostring(player.UserId), username = player.Name, displayName = player.DisplayName,
+                            version = runtime.ScriptVersion, userId = tostring(player.UserId), accountId = tostring(player.UserId),
+                            username = player.Name, displayName = player.DisplayName,
+                            headshotUrl = ("https://www.roblox.com/headshot-thumbnail/image?userId=%s&width=150&height=150&format=png"):format(tostring(player.UserId)),
                             status = tostring(getgenv().ActivityStatus and getgenv().ActivityStatus.current or "Running"),
                             gameName = "Bubble Gum Simulator INFINITY", placeId = tostring(game.PlaceId), jobId = tostring(game.JobId),
-                            sessionId = tostring(game.JobId),
                             isHatching = hatching, hatchRate = rate, luckPercent = luckPercent(profile),
                             currentEgg = hatching and currentEgg or "",
                             uptimeSeconds = math.floor(os.clock() - startedAt),
