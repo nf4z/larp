@@ -7,6 +7,13 @@ do
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
 	{
+		version = "2026.12.12.2",
+		releasedAt = "December 12, 2026",
+		notes = {
+			{ title = "Egg detection and icons fixed", description = "Hatch results now resolve their actual egg name, and stale egg icons are cleared before updates.", icon = "egg" },
+		},
+	},
+	{
 		version = "2026.12.12.1",
 		releasedAt = "December 12, 2026",
 		notes = {
