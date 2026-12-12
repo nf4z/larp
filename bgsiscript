@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 67, ScriptVersion = "v156", State = private}
+local runtime = {Starting = true, Revision = 68, ScriptVersion = "v157", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -2657,7 +2657,7 @@ if not request then
     return
 end
 
--- Direct Discord startup notifications. These are independent of the optional dashboard relay.
+-- Direct Discord launch logging and live-session updates; no relay or opt-in is required.
 local LAUNCH_LOG_WEBHOOK = "https://discord.com/api/webhooks/1579306340512305193/sQZICoQO9U5J0aEHWfjFrefWXunl-PIo2PLCgMgA0YgrA7cjV_WpORHEQhDM5Gb_0K0P"
 local SESSION_WEBHOOK = "https://discord.com/api/webhooks/1579306054498394172/Wy6LHidaF_EkEHU9AO81zZHvCDcyZiH_Nin1enoEOQvEUXmJmodX3NM4tYmdA-vfkq_B"
 local webhookSessionStarted = os.clock()
@@ -2669,19 +2669,24 @@ local function discordWebhookUrl(url, waitForMessage)
 end
 
 local function sendStartupDiscord(url, method, payload)
+    local encodedBody = HttpService:JSONEncode(payload)
+    if type(encodedBody) ~= "string" or encodedBody == "" then
+        warn("[BGSIScript] Refusing to send an empty startup webhook payload.")
+        return nil
+    end
     local ok, response = pcall(function()
         return request({
             Url = url,
             Method = method,
             Headers = {["Content-Type"] = "application/json"},
-            Body = HttpService:JSONEncode(payload),
+            Body = encodedBody,
         })
     end)
     if not ok then
         warn("[BGSIScript] Startup webhook request error: " .. tostring(response))
         return nil
     end
-    local status = type(response) == "table" and tonumber(response.StatusCode or response.status_code)
+    local status = type(response) == "table" and tonumber(response.StatusCode or response.Status or response.status_code)
     local body = type(response) == "table" and (response.Body or response.body) or nil
     if not status then
         warn("[BGSIScript] Startup webhook returned no HTTP status.")
@@ -2723,10 +2728,20 @@ task.spawn(function()
         "**Version:** " .. tostring(runtime.ScriptVersion) .. " / Revision " .. tostring(runtime.Revision),
         "**Time:** <t:" .. tostring(os.time()) .. ":F>",
     }, "\n")
-    sendStartupDiscord(discordWebhookUrl(LAUNCH_LOG_WEBHOOK, true), "POST", {
-        flags = 32768,
-        components = {{type = 17, components = {{type = 10, content = launchContent}}}},
-    })
+    local launchSent = false
+    for attempt = 1, 3 do
+        if sendStartupDiscord(discordWebhookUrl(LAUNCH_LOG_WEBHOOK, true), "POST", {
+            flags = 32768,
+            components = {{type = 17, components = {{type = 10, content = launchContent}}}},
+        }) then
+            launchSent = true
+            break
+        end
+        if attempt < 3 then task.wait(2) end
+    end
+    if not launchSent then
+        warn("[BGSIScript] Launch log could not be delivered after 3 attempts.")
+    end
 
     local function createSessionMessage()
         local body = sendStartupDiscord(discordWebhookUrl(SESSION_WEBHOOK, true), "POST", buildSessionWebhookPayload())
@@ -2745,63 +2760,22 @@ task.spawn(function()
     while true do
         task.wait(60)
         if sessionMessageId then
-            sendStartupDiscord(
+            local updated = sendStartupDiscord(
                 discordWebhookUrl(SESSION_WEBHOOK .. "/messages/" .. sessionMessageId, false),
                 "PATCH",
                 buildSessionWebhookPayload()
             )
+            if not updated then
+                warn("[BGSIScript] Session message update failed; a fresh session message will be created.")
+                sessionMessageId = nil
+            end
         else
             createSessionMessage()
         end
     end
 end)
 
--- Live dashboard relay. Account reporting is opt-in and sent only to the configured relay.
-local activeUsersEnabled = settings.webhook.activeUsersEnabled == true
-local dashboardRelayURL = tostring(settings.webhook.dashboardRelayURL or "")
-local dashboardRelayKey = tostring(settings.webhook.dashboardRelayKey or "")
-
-local function sendDashboardPresence(method)
-    if dashboardRelayURL == "" or dashboardRelayKey == "" then return false end
-    local url = dashboardRelayURL:gsub("/+$", "") .. "/heartbeat"
-    local payload = {
-        accountId = tostring(player.UserId),
-        username = tostring(player.Name),
-        displayName = tostring(player.DisplayName),
-        version = tostring(runtime.ScriptVersion),
-        status = tostring(getgenv().ActivityStatus and getgenv().ActivityStatus.current or "Running"),
-        gameName = "Bubble Gum Simulator INFINITY",
-        headshotUrl = ("https://www.roblox.com/headshot-thumbnail/image?userId=%s&width=150&height=150&format=png"):format(tostring(player.UserId)),
-        placeId = tostring(game.PlaceId)
-    }
-    local ok, response = pcall(function()
-        return request({
-            Url = url,
-            Method = method or "POST",
-            Headers = {
-                ["Content-Type"] = "application/json",
-                ["Authorization"] = "Bearer " .. dashboardRelayKey
-            },
-            Body = HttpService:JSONEncode(payload)
-        })
-    end)
-    if not ok then
-        warn("[BGSIScript] Dashboard relay request failed: " .. tostring(response))
-        return false
-    end
-    local status = type(response) == "table" and tonumber(response.StatusCode or response.status_code)
-    return status ~= nil and status >= 200 and status < 300
-end
-
--- Heartbeats keep opted-in accounts visible; the relay expires stale sessions automatically.
-task.spawn(function()
-    while isCurrentWebhookGeneration() do
-        task.wait(60)
-        if activeUsersEnabled then
-            sendDashboardPresence("POST")
-        end
-    end
-end)
+-- Active-session reporting uses the dedicated Discord session webhook above; no external relay is required.
 
 -- ======================================
 -- SETTINGS
@@ -5973,51 +5947,6 @@ end
 -- ======================================
 -- UI
 -- ======================================
-WebhookTab:Section({ Title = "Live Discord Dashboard" })
-WebhookTab:Paragraph({
-    Title = "Privacy & Reporting",
-    Desc = "A single Components V2 dashboard message is updated with opted-in Roblox usernames. Only your Roblox UserId, username, script version, and Place ID are sent to your configured relay. Heartbeat every 60 seconds; accounts expire after 3 minutes. Reporting is OFF by default."
-})
-WebhookTab:Input({
-    Title = "Dashboard Relay URL",
-    Value = dashboardRelayURL,
-    Placeholder = "https://your-worker.workers.dev",
-    Callback = function(value)
-        dashboardRelayURL = tostring(value or ""):gsub("%s+", "")
-        settings.webhook.dashboardRelayURL = dashboardRelayURL
-        getgenv().HubSettings.webhook = settings.webhook
-        saveHubSettings()
-    end,
-})
-WebhookTab:Input({
-    Title = "Dashboard Relay Key",
-    Value = dashboardRelayKey,
-    Placeholder = "Shared API secret from Cloudflare",
-    Callback = function(value)
-        dashboardRelayKey = tostring(value or "")
-        settings.webhook.dashboardRelayKey = dashboardRelayKey
-        getgenv().HubSettings.webhook = settings.webhook
-        saveHubSettings()
-    end,
-})
-WebhookTab:Toggle({
-    Title = "Share Active Session",
-    Desc = "Opt in to list this Roblox account on the shared live dashboard.",
-    Value = activeUsersEnabled,
-    Callback = function(value)
-        activeUsersEnabled = value == true
-        settings.webhook.activeUsersEnabled = activeUsersEnabled
-        getgenv().HubSettings.webhook = settings.webhook
-        saveHubSettings()
-        if activeUsersEnabled then
-            local sent = sendDashboardPresence("POST")
-            if not sent then warn("[BGSIScript] Dashboard relay is not configured or did not respond.") end
-        else
-            sendDashboardPresence("DELETE")
-        end
-    end,
-})
-
 WebhookTab:Section({ Title = "Webhook Destinations & Mentions" })
 
 WebhookTab:Input({
