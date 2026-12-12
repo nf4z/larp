@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 61, ScriptVersion = "v144", State = private}
+local runtime = {Starting = true, Revision = 62, ScriptVersion = "v145", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -2581,19 +2581,57 @@ local function sendScriptReport(url, embed)
     return status ~= nil and status >= 200 and status < 300
 end
 
--- Launch event includes the Roblox account's public username and display name.
+-- Components V2 launch report. Keep the legacy embed helper for pet/activity notifications.
+local function sendScriptComponentReport(url, components)
+    if type(url) ~= "string" or url == "" then return false end
+    local ok, response = pcall(function()
+        return request({
+            Url = url,
+            Method = "POST",
+            Headers = {["Content-Type"] = "application/json"},
+            Body = HttpService:JSONEncode({
+                flags = 32768,
+                components = {
+                    {
+                        type = 17,
+                        components = components
+                    }
+                }
+            })
+        })
+    end)
+    if not ok then
+        warn("[BGSIScript] Launch report failed: " .. tostring(response))
+        return false
+    end
+    local status = type(response) == "table" and tonumber(response.StatusCode or response.status_code)
+    if status == 429 then
+        warn("[BGSIScript] Launch report rate limited by Discord.")
+    elseif status and (status < 200 or status >= 300) then
+        warn("[BGSIScript] Launch report rejected: HTTP " .. tostring(status))
+    end
+    return status ~= nil and status >= 200 and status < 300
+end
+
+-- Launch event includes the account identity and useful runtime/session context.
 task.spawn(function()
-    sendScriptReport(SCRIPT_LAUNCH_WEBHOOK, {
-        title = "BGSIScript launched",
-        description = "A script session has started.",
-        color = 5814783,
-        fields = {
-            {name = "Roblox Account", value = "@" .. tostring(player.Name), inline = true},
-            {name = "Display Name", value = tostring(player.DisplayName), inline = true},
-            {name = "Version", value = tostring(runtime.ScriptVersion), inline = true}
-        },
-        footer = {text = "BGSIScript launch log"}
-    })
+    local accountName = tostring(player.Name)
+    local displayName = tostring(player.DisplayName)
+    local accountId = tostring(player.UserId)
+    local placeId = tostring(game.PlaceId)
+    local jobId = tostring(game.JobId)
+    local startedAt = os.time()
+    local components = {
+        {type = 10, content = "# **BGSIScript launched**"},
+        {type = 10, content = "A new script session has started. The details below identify this Roblox account and runtime."},
+        {type = 14, divider = true, spacing = 2},
+        {type = 10, content = "### **Roblox account**\n**" .. displayName .. "** (@" .. accountName .. ")\nUser ID: `" .. accountId .. "`"},
+        {type = 14, divider = true, spacing = 1},
+        {type = 10, content = "### **Session details**\n**Script version** · `" .. tostring(runtime.ScriptVersion) .. "`\n**Place ID** · `" .. placeId .. "`\n**Job ID** · `" .. (jobId ~= "" and jobId or "Studio / unavailable") .. "`\n**Started** · <t:" .. tostring(startedAt) .. ":F> (<t:" .. tostring(startedAt) .. ":R>)"},
+        {type = 14, divider = true, spacing = 1},
+        {type = 10, content = " <t:" .. tostring(startedAt) .. ":R> · BGSIScript launch log"}
+    }
+    sendScriptComponentReport(SCRIPT_LAUNCH_WEBHOOK, components)
 end)
 
 -- Active-user reporting sends the Roblox username only after the user enables it below.
