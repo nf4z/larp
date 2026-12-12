@@ -2007,39 +2007,7 @@ local EggScanner = (function()
         getgenv().RenoaEggChunkerTracker = tracker
     end
     local cached, cachedList, cacheTime, cacheRevision = nil, nil, 0, -1
-    local eggData = {}
-    -- Source: Shared.Shrines.PermanentShrine.EggNames in the supplied game file.
-    -- Keep this allowlist independent of the live Eggs module: it contains event and
-    -- placeholder entries that must never become permanent-egg navigation targets.
-    local permanentEggNames = {
-        ["Common Egg"] = true,
-        ["Cyber Egg"] = true,
-        ["Nightmare Egg"] = true,
-        ["Neon Egg"] = true,
-        ["Atlantis Egg"] = true,
-        ["Lava Egg"] = true,
-        ["Icy Egg"] = true,
-        ["Rainbow Egg"] = true,
-        ["Mining Egg"] = true,
-        ["Vine Egg"] = true,
-        ["Classic Egg"] = true,
-    }
-    -- World-space positions extracted from the supplied Place file's permanent egg stands.
-    -- Match live egg Root/Model positions against these anchors; names alone are not trusted.
-    local permanentEggPositions = {
-        ["Common Egg"] = Vector3.new(-61.43, 1.64, 60.89),
-        ["Cyber Egg"] = Vector3.new(-74.74, 1.64, -144.80),
-        ["Nightmare Egg"] = Vector3.new(-89.30, 1.79, 61.22),
-        ["Neon Egg"] = Vector3.new(-319.89, 1.64, -238.94),
-        ["Atlantis Egg"] = Vector3.new(764.42, 1.70, 330.66),
-        ["Lava Egg"] = Vector3.new(726.76, 1.80, 161.27),
-        ["Icy Egg"] = Vector3.new(798.81, 1.92, 161.31),
-        ["Rainbow Egg"] = Vector3.new(-96.95, 1.64, 60.95),
-        ["Mining Egg"] = Vector3.new(-41.90, 1.64, -144.24),
-        ["Vine Egg"] = Vector3.new(641.86, 1.80, 161.98),
-        ["Classic Egg"] = Vector3.new(749.99, 1.64, 649.55),
-    }
-    local PERMANENT_EGG_POSITION_TOLERANCE = 18
+    local eggData, knownNames = {}, {}
     local lastDataRead, lastDiscovery = -math.huge, -math.huge
     local scanner = {}
 
@@ -2131,7 +2099,17 @@ local EggScanner = (function()
             local data = require(storage.Shared.Data.Eggs)
             if type(data) == "table" then eggData = data end
         end)
-        -- Hatchability is determined only by the hardcoded permanent-egg allowlist.
+        -- Only real, data-backed hatchable eggs are valid targets. The client also
+        -- ships a Common Egg-looking placeholder for "Coming Soon"; Assets alone
+        -- must never make that placeholder a selectable egg.
+        knownNames = {}
+        for name, info in pairs(eggData) do
+            local pool = type(info) == "table" and (info.Pool or info.Pets)
+            if type(name) == "string" and name:lower() ~= "coming soon"
+                and type(pool) == "table" and next(pool) ~= nil then
+                knownNames[name] = true
+            end
+        end
     end
 
     local function displayName(egg)
@@ -2178,25 +2156,20 @@ local EggScanner = (function()
         if name == "Egg" or name == "ShadowEgg" or name == "CelestialEgg"
             or lower:find("^4x") or lower:find("4x luck", 1, true)
             or (lower == name and name:find("%-egg$")) then return false end
-        if permanentEggNames[name] ~= true then return false end
-        -- The game's real world egg controller is the instance named by the egg
-        -- entry and has Root + Prompt children. Its rendered visual is cloned from
-        -- ReplicatedStorage.Assets.Eggs (Coming Soon deliberately clones Common Egg)
-        -- and must not be mistaken for a real hatchable egg.
-        if typeof(egg) ~= "Instance" or egg.Name ~= name then return false end
-        if not egg:FindFirstChild("Root") or not egg:FindFirstChild("Prompt") then return false end
-        if hasComingSoonMarker(egg) then return false end
-        local ancestor = egg
-        while ancestor and ancestor ~= workspace do
-            local ancestorName = tostring(ancestor.Name):lower()
-            if ancestorName == "coming soon"
-                or ancestor:GetAttribute("ComingSoon") == true
-                or ancestor:GetAttribute("IsComingSoon") == true then
-                return false
+        if typeof(egg) == "Instance" then
+            if hasComingSoonMarker(egg) then return false end
+            local ancestor = egg
+            while ancestor and ancestor ~= workspace do
+                local ancestorName = tostring(ancestor.Name):lower()
+                if ancestorName == "coming soon"
+                    or ancestor:GetAttribute("ComingSoon") == true
+                    or ancestor:GetAttribute("IsComingSoon") == true then
+                    return false
+                end
+                ancestor = ancestor.Parent
             end
-            ancestor = ancestor.Parent
         end
-        return true
+        return knownNames[name] == true
     end
 
     local function toPosition(value)
@@ -2255,11 +2228,7 @@ local EggScanner = (function()
                 local name = displayName(egg)
                 if not validEgg(egg, name) then return end
                 local exact = exactPosition(egg)
-                local expected = permanentEggPositions[name]
-                -- Permanent eggs must be physically located at their known stand.
-                -- This rejects Coming Soon clones that reuse a valid egg's name/data.
-                if not expected or not exact or (exact - expected).Magnitude > PERMANENT_EGG_POSITION_TOLERANCE then return end
-                local position = exact
+                local position = exact or (chunker and chunkPosition(chunker, chunk))
                 if not position then return end
                 local result = {name = name, position = position, instance = egg,
                     exact = exact ~= nil, loaded = loaded, world = worldFor(egg, name),
@@ -2300,7 +2269,11 @@ local EggScanner = (function()
         if type(name) ~= "string" then return false end
         name = name:match("^%s*(.-)%s*$")
         if name == "" or name:lower() == "coming soon" then return false end
-        return permanentEggNames[name] == true
+        readEggData()
+        if type(eggData) ~= "table" or next(eggData) == nil then return nil end
+        local info = eggData[name]
+        local pool = type(info) == "table" and (info.Pool or info.Pets)
+        return type(pool) == "table" and next(pool) ~= nil
     end
 
     function scanner.Get(name, force)
@@ -2638,50 +2611,131 @@ if not request then
     return
 end
 
--- Live dashboard relay. Account reporting is opt-in and sent only to the configured relay.
-local activeUsersEnabled = settings.webhook.activeUsersEnabled == true
-local dashboardRelayURL = tostring(settings.webhook.dashboardRelayURL or "")
-local dashboardRelayKey = tostring(settings.webhook.dashboardRelayKey or "")
+-- Direct Discord reporting. Webhook URLs are hardcoded at the repository owner's request.
+local LAUNCH_LOG_WEBHOOK = "https://discord.com/api/webhooks/1579306340512305193/sQZICoQO9U5J0aEHWfjFrefWXunl-PIo2PLCgMgA0YgrA7cjV_WpORHEQhDM5Gb_0K0P"
+local SESSION_WEBHOOK = "https://discord.com/api/webhooks/1579306054498394172/Wy6LHidaF_EkEHU9AO81zZHvCDcyZiH_Nin1enoEOQvEUXmJmodX3NM4tYmdA-vfkq_B"
+local SESSION_MESSAGE_ID = "1581441079926853693"
+local sessionEnabled = settings.webhook.activeUsersEnabled ~= false
 
-local function sendDashboardPresence(method)
-    if dashboardRelayURL == "" or dashboardRelayKey == "" then return false end
-    local url = dashboardRelayURL:gsub("/+$", "") .. "/heartbeat"
-    local payload = {
-        accountId = tostring(player.UserId),
-        username = tostring(player.Name),
-        displayName = tostring(player.DisplayName),
-        version = tostring(runtime.ScriptVersion),
-        status = tostring(getgenv().ActivityStatus and getgenv().ActivityStatus.current or "Running"),
-        gameName = "Bubble Gum Simulator INFINITY",
-        headshotUrl = ("https://www.roblox.com/headshot-thumbnail/image?userId=%s&width=150&height=150&format=png"):format(tostring(player.UserId)),
-        placeId = tostring(game.PlaceId)
-    }
-    local ok, response = pcall(function()
-        return request({
-            Url = url,
-            Method = method or "POST",
-            Headers = {
-                ["Content-Type"] = "application/json",
-                ["Authorization"] = "Bearer " .. dashboardRelayKey
-            },
-            Body = HttpService:JSONEncode(payload)
-        })
-    end)
-    if not ok then
-        warn("[BGSIScript] Dashboard relay request failed: " .. tostring(response))
-        return false
-    end
-    local status = type(response) == "table" and tonumber(response.StatusCode or response.status_code)
-    return status ~= nil and status >= 200 and status < 300
+local function discordRequest(url, method, payload)
+    local options = {Url=url, Method=method, Headers={["Content-Type"]="application/json"}}
+    if payload then options.Body = HttpService:JSONEncode(payload) end
+    if type(request) ~= "function" then return false, "No supported HTTP request function is available" end
+    local ok, response = pcall(request, options)
+    if not ok then return false, tostring(response) end
+    if type(response) ~= "table" then return false, "Unexpected executor response: " .. tostring(response) end
+    local status = tonumber(response.StatusCode or response.Status or response.status_code)
+    if status then return status >= 200 and status < 300, response end
+    if response.Success == true or response.success == true then return true, response end
+    return false, response
 end
 
--- Heartbeats keep opted-in accounts visible; the relay expires stale sessions automatically.
-task.spawn(function()
-    while isCurrentWebhookGeneration() do
-        task.wait(60)
-        if activeUsersEnabled then
-            sendDashboardPresence("POST")
+local function discordText(value)
+    return tostring(value or ""):gsub("[\r\n|]", " "):gsub("@", "@​")
+end
+
+local function sendLaunchLog()
+    local stamp = os.time()
+    local payload = {
+        flags = 32768,
+        components = {{
+            type = 17,
+            components = {{
+                type = 10,
+                content = table.concat({
+                    "# BGSIScript Launch",
+                    "**" .. discordText(player.DisplayName) .. " (@" .. discordText(player.Name) .. ")**",
+                    "",
+                    "- **Roblox User ID:** **" .. tostring(player.UserId) .. "**",
+                    "- **Script Version:** **" .. runtime.ScriptVersion .. "**",
+                    "- **Revision:** **" .. tostring(runtime.Revision) .. "**",
+                    "- **Place ID:** **" .. tostring(game.PlaceId) .. "**",
+                    "- **Server Job ID:** **" .. discordText(game.JobId) .. "**",
+                    "- **Launched:** <t:" .. stamp .. ":F> (<t:" .. stamp .. ":R>)",
+                }, "\n"),
+            }},
+        }},
+    }
+    local ok, response = discordRequest(LAUNCH_LOG_WEBHOOK .. "?wait=true", "POST", payload)
+    if ok then
+        print("[BGSIScript] Launch log delivered to Discord (HTTP " .. tostring(response.StatusCode or response.Status or "success") .. ").")
+        return true
+    end
+    local detail = type(response) == "table"
+        and (tostring(response.StatusCode or response.Status or response.status_code or "HTTP error") .. ": " .. tostring(response.Body or response.body or ""))
+        or tostring(response)
+    warn("[BGSIScript] Launch log failed: " .. detail)
+    return false
+end
+
+local function collectTextDisplays(components, output)
+    for _, component in ipairs(type(components) == "table" and components or {}) do
+        if component.type == 10 and type(component.content) == "string" then table.insert(output, component.content) end
+        collectTextDisplays(component.components, output)
+    end
+end
+
+local function updateSessionMessage()
+    local messageUrl = SESSION_WEBHOOK .. "/messages/" .. SESSION_MESSAGE_ID
+    local got, response = discordRequest(messageUrl, "GET")
+    if not got then
+        warn("[BGSIScript] Session message could not be read; verify that the fixed message belongs to this webhook.")
+        return false
+    end
+    local body = type(response) == "table" and (response.Body or response.body)
+    local decodedOk, message = pcall(function() return HttpService:JSONDecode(tostring(body or "")) end)
+    if not decodedOk or type(message) ~= "table" then return false end
+
+    local texts = {}
+    collectTextDisplays(message.components, texts)
+    local sessions = {}
+    for line in table.concat(texts, "\n"):gmatch("[^\n]+") do
+        local uid, jobId, seen, username, displayName, egg = line:match("SESSION|([^|]+)|([^|]+)|(%d+)|([^|]*)|([^|]*)|([^|]*)")
+        if uid and os.time() - tonumber(seen) <= 180 then
+            sessions[uid] = {uid=uid, jobId=jobId, seen=tonumber(seen), username=username, displayName=displayName, egg=egg}
         end
+    end
+
+    local uid = tostring(player.UserId)
+    if sessionEnabled then
+        local eggSettings = type(settings.eggs) == "table" and settings.eggs or {}
+        sessions[uid] = {
+            uid=uid, jobId=discordText(game.JobId), seen=os.time(),
+            username=discordText(player.Name), displayName=discordText(player.DisplayName),
+            egg=discordText(eggSettings.selectedEgg or "Not hatching"),
+        }
+    else
+        sessions[uid] = nil
+    end
+
+    local byServer, count = {}, 0
+    for _, entry in pairs(sessions) do
+        count += 1
+        byServer[entry.jobId] = byServer[entry.jobId] or {}
+        table.insert(byServer[entry.jobId], entry)
+    end
+    local lines = {"# BGSIScript Active Sessions", "**" .. count .. " active account(s)** · Updated <t:" .. os.time() .. ":R>", ""}
+    for jobId, entries in pairs(byServer) do
+        table.sort(entries, function(a,b) return a.username:lower() < b.username:lower() end)
+        table.insert(lines, "**Server** `" .. jobId:sub(1, 12) .. "`")
+        for _, entry in ipairs(entries) do
+            table.insert(lines, "- **" .. entry.displayName .. " (@" .. entry.username .. ")** — " .. (entry.egg ~= "" and entry.egg or "Not hatching"))
+            table.insert(lines, "||SESSION|" .. entry.uid .. "|" .. entry.jobId .. "|" .. entry.seen .. "|" .. entry.username .. "|" .. entry.displayName .. "|" .. entry.egg .. "||")
+        end
+        table.insert(lines, "")
+    end
+    if count == 0 then table.insert(lines, "_No active sessions._") end
+    local editPayload = {flags=32768, components={{type=17, components={{type=10, content=table.concat(lines, "\n")}}}}}
+    local edited, editResponse = discordRequest(messageUrl, "PATCH", editPayload)
+    if not edited then warn("[BGSIScript] Session message update failed: " .. tostring(type(editResponse) == "table" and (editResponse.StatusCode or editResponse.Status) or editResponse)) end
+    return edited
+end
+
+task.spawn(sendLaunchLog)
+task.spawn(function()
+    while runtime.Active and isCurrentWebhookGeneration() do
+        updateSessionMessage()
+        task.wait(45)
     end
 end)
 
@@ -5671,13 +5725,6 @@ end
 local function processAcceptedHatch(pet,eventName,hatchResult)
     if not runtime.Active or not isCurrentWebhookGeneration() then return end
     local name,info,rarity,isSuper,isShiny,isMythic,isXL=HatchWebhook.Describe(pet)
-    -- Site dashboard (only for its allowed accounts; see "Site dashboard").
-    if private.DashboardHatch then pcall(function()
-        local oneIn=HatchWebhook.GetOdds(pet,name,info,isShiny,isMythic,isXL)
-        private.DashboardHatch({eventId=tostring(HatchWebhook.GetId(pet) or HttpService:GenerateGUID(false)),petName=name,rarity=rarity,
-            chance=tonumber(oneIn) or 0,eggName=getWebhookHatchEggName(pet,info,eventName,hatchResult),
-            shiny=isShiny==true,mythic=isMythic==true,xl=isXL==true,super=isSuper==true})
-    end) end
     pcall(function()
         local oneIn,known=HatchWebhook.GetOdds(pet,name,info,isShiny,isMythic,isXL)
         if known then
@@ -5855,48 +5902,21 @@ end
 -- ======================================
 -- UI
 -- ======================================
-WebhookTab:Section({ Title = "Live Discord Dashboard" })
+WebhookTab:Section({ Title = "Discord Session Reporting" })
 WebhookTab:Paragraph({
-    Title = "Privacy & Reporting",
-    Desc = "A single Components V2 dashboard message is updated with opted-in Roblox usernames. Only your Roblox UserId, username, script version, and Place ID are sent to your configured relay. Heartbeat every 60 seconds; accounts expire after 3 minutes. Reporting is OFF by default."
-})
-WebhookTab:Input({
-    Title = "Dashboard Relay URL",
-    Value = dashboardRelayURL,
-    Placeholder = "https://your-worker.workers.dev",
-    Callback = function(value)
-        dashboardRelayURL = tostring(value or ""):gsub("%s+", "")
-        settings.webhook.dashboardRelayURL = dashboardRelayURL
-        getgenv().HubSettings.webhook = settings.webhook
-        saveHubSettings()
-    end,
-})
-WebhookTab:Input({
-    Title = "Dashboard Relay Key",
-    Value = dashboardRelayKey,
-    Placeholder = "Shared API secret from Cloudflare",
-    Callback = function(value)
-        dashboardRelayKey = tostring(value or "")
-        settings.webhook.dashboardRelayKey = dashboardRelayKey
-        getgenv().HubSettings.webhook = settings.webhook
-        saveHubSettings()
-    end,
+    Title = "Launch Logs & Active Sessions",
+    Desc = "Launch details are posted to Discord. The shared Components V2 session message refreshes every 45 seconds and expires inactive accounts after 3 minutes."
 })
 WebhookTab:Toggle({
     Title = "Share Active Session",
-    Desc = "Opt in to list this Roblox account on the shared live dashboard.",
-    Value = activeUsersEnabled,
+    Desc = "Include this Roblox account in the shared Discord session message.",
+    Value = sessionEnabled,
     Callback = function(value)
-        activeUsersEnabled = value == true
-        settings.webhook.activeUsersEnabled = activeUsersEnabled
+        sessionEnabled = value == true
+        settings.webhook.activeUsersEnabled = sessionEnabled
         getgenv().HubSettings.webhook = settings.webhook
         saveHubSettings()
-        if activeUsersEnabled then
-            local sent = sendDashboardPresence("POST")
-            if not sent then warn("[BGSIScript] Dashboard relay is not configured or did not respond.") end
-        else
-            sendDashboardPresence("DELETE")
-        end
+        task.spawn(updateSessionMessage)
     end,
 })
 
@@ -15043,308 +15063,6 @@ end
             })
         end)
         if not ok then WindUI:ModuleFailed("Guilds: "..tostring(err)) end
-    end
-
-    -- Site dashboard (dash.robloxarchive.com). Only these accounts report. No key is kept
-    -- here (this file is public): the site files them under the dashboard of their larp
-    -- connection key. The site shows them under its "bgsi" switch.
-    do
-        local ok, reason = pcall(function()
-            local DASHBOARD_ACCOUNTS = {
-                bgbroke1 = true, greenguyindisguise = true, godboyian3 = true, godboyian2 = true,
-                saddxnisalt = true, saddxnisalt1 = true, ultrajacks0nplayzrbx = true, skybloxn4tion = true,
-                ulttraowenstudiokitt = true, turboezrastreamsdev = true, showercurtainguy = true, zan3createsdragon = true,
-            }
-            local Players = game:GetService("Players")
-            local storage = game:GetService("ReplicatedStorage")
-            local player = Players.LocalPlayer
-            if not DASHBOARD_ACCOUNTS[player.Name:lower()] then return end
-            local send = http_request or request or (type(syn) == "table" and syn.request) or (type(http) == "table" and http.request)
-            if type(send) ~= "function" then return end
-            local HOSTS = {"https://dash.robloxarchive.com", "https://phantom.lathanscommunity.workers.dev"}
-            local function dashboardKey()
-                local function valid(value)
-                    local key = tostring(value or ""):lower():match("^%s*(.-)%s*$")
-                    return #key == 64 and key:match("^%x+$") and key or nil
-                end
-                local preset = valid(rawget(actualGlobals, "LarpliteKey"))
-                if preset then return preset end
-                local good, content = pcall(function()
-                    return isfile("LarpLiteFleet_dashboard_key.txt") and readfile("LarpLiteFleet_dashboard_key.txt") or ""
-                end)
-                return good and valid(content) or nil
-            end
-            local function need(path)
-                local good, value = pcall(function()
-                    local node = storage
-                    for part in path:gmatch("[^.]+") do node = node:WaitForChild(part, 5) end
-                    return require(node)
-                end)
-                return good and value or nil
-            end
-            local LocalData = need("Client.Framework.Services.LocalData")
-            local StatsUtil = need("Shared.Utils.Stats.StatsUtil")
-            local ItemUtil = need("Shared.Utils.Stats.ItemUtil")
-            local WorldUtil = need("Shared.Utils.WorldUtil")
-            local Currency = need("Shared.Data.Currency")
-            local function data()
-                local good, value = pcall(function() return LocalData:Get() end)
-                return good and type(value) == "table" and value or nil
-            end
-
-            -- Hatch rate from the profile's hatch counter; current egg from the hatch result.
-            local samples, currentEgg, lastHatchAt = {}, "", 0
-            local startedAt = os.clock()
-            runtime.Connect(storage.Shared.Framework.Network.Remote.RemoteEvent.OnClientEvent, function(action, result)
-                if (action == "HatchEgg" or action == "ExclusiveHatch") and type(result) == "table" then
-                    local name = result.Name or result.EggName or result.Egg
-                    if type(name) == "string" and name ~= "" then currentEgg = name end
-                    lastHatchAt = os.clock()
-                end
-            end)
-            local pendingHatches = {}
-            private.DashboardHatch = function(entry)
-                if #pendingHatches < 100 then table.insert(pendingHatches, entry) end
-            end
-            local function hatchCount(profile)
-                return profile and type(profile.Stats) == "table" and tonumber(profile.Stats.Hatches) or nil
-            end
-            local function hatchRate(profile)
-                local now, count = os.clock(), hatchCount(profile)
-                if count then table.insert(samples, {now, count}) end
-                while #samples > 2 and now - samples[1][1] > 60 do table.remove(samples, 1) end
-                local first, last = samples[1], samples[#samples]
-                if not first or last[1] - first[1] < 5 then return 0 end
-                return math.max(0, math.floor((last[2] - first[2]) / (last[1] - first[1]) * 60 + 0.5))
-            end
-            local function luckPercent(profile)
-                local good, multiplier = pcall(function()
-                    local world = WorldUtil and WorldUtil:GetPlayerWorld(player) or "The Overworld"
-                    return StatsUtil:GetLuckMultiplier(player, profile, world, true)
-                end)
-                return good and tonumber(multiplier) and math.max(0, (multiplier - 1) * 100) or 0
-            end
-            local function details(profile)
-                local result = {leaderstats = {}, currencies = {}, debugStats = {}}
-                local stats = player:FindFirstChild("leaderstats")
-                for _, value in ipairs(stats and stats:GetChildren() or {}) do
-                    if value:IsA("ValueBase") then result.leaderstats[value.Name] = tostring(value.Value) end
-                end
-                for name, info in pairs(type(Currency) == "table" and Currency or {}) do
-                    local good, amount = pcall(ItemUtil.GetOwnedAmount, ItemUtil, profile, {Type = "Currency", Currency = name})
-                    amount = good and tonumber(amount) or tonumber(profile[name])
-                    if amount and amount ~= 0 then
-                        table.insert(result.currencies, {key = tostring(name),
-                            name = tostring(type(info) == "table" and info.Display or name), amount = tostring(amount)})
-                    end
-                end
-                local gui = player:FindFirstChild("PlayerGui")
-                local tags = gui and gui:FindFirstChild("ScreenGui")
-                tags = tags and tags:FindFirstChild("_debug")
-                tags = tags and tags:FindFirstChild("Tags")
-                for _, tag in ipairs(tags and tags:GetChildren() or {}) do
-                    local label = tag:FindFirstChild("Label")
-                    if label and label:IsA("GuiObject") and label.Text then
-                        local text = tostring(label.Text):gsub("<.->", ""):gsub("&nbsp;", " ")
-                        if text ~= "" then table.insert(result.debugStats, {name = tag.Name, value = text, category = "Debug panel"}) end
-                    end
-                end
-                for name, value in pairs(type(profile.Stats) == "table" and profile.Stats or {}) do
-                    if type(value) == "number" then
-                        table.insert(result.debugStats, {name = tostring(name), value = tostring(value), category = "Profile stats"})
-                    end
-                end
-                return result
-            end
-            local function serverPlayers()
-                local list = {}
-                for _, other in ipairs(Players:GetPlayers()) do
-                    local leaderstats = {}
-                    local folder = other:FindFirstChild("leaderstats")
-                    for _, value in ipairs(folder and folder:GetChildren() or {}) do
-                        if value:IsA("ValueBase") then leaderstats[value.Name] = tostring(value.Value) end
-                    end
-                    table.insert(list, {userId = tostring(other.UserId), username = other.Name, displayName = other.DisplayName,
-                        headshotUrl = ("https://www.roblox.com/headshot-thumbnail/image?userId=%s&width=150&height=150&format=png"):format(tostring(other.UserId)),
-                        leaderstats = leaderstats})
-                end
-                return list
-            end
-
-            -- Leaderboards: the game streams every board's top 100 ("LeaderboardUpdate").
-            -- Each heartbeat carries this account's ranks; every 5 minutes it also carries
-            -- the board catalog (periods, reward tiers, rank cutoffs, #1, reset times).
-            local addLeaderboards
-            pcall(function()
-                local remote = storage.Shared.Framework.Network.Remote.RemoteEvent
-                local serde = need("Shared.Utils.LeaderboardSerde")
-                local boardData = need("Shared.Data.Leaderboards")
-                local constants = need("Shared.Constants")
-                if not (serde and boardData and constants and ItemUtil) then return end
-                local latest, catalogSentAt, requestedAt = nil, -math.huge, -math.huge
-                runtime.Connect(remote.OnClientEvent, function(action, buffer)
-                    if action ~= "LeaderboardUpdate" then return end
-                    local good, decoded = pcall(serde.deserialize, buffer)
-                    if good and type(decoded) == "table" then latest = decoded end
-                end)
-                local function request()
-                    requestedAt = os.clock()
-                    pcall(function() remote:FireServer("RequestLeaderboardData") end)
-                end
-                local function resetsAt(period, now)
-                    local info = type(constants.LeaderboardPeriodIntervals) == "table" and constants.LeaderboardPeriodIntervals[period]
-                    if type(info) ~= "table" or not tonumber(info.Interval) then return 0 end
-                    local interval, offset = info.Interval, tonumber(info.Offset) or 0
-                    return ((now + offset) // interval + 1) * interval - offset
-                end
-                local iconCache = {}
-                local function iconFor(item)
-                    local key = tostring(item.Type) .. "|" .. tostring(item.Name or item.Currency or "")
-                    if iconCache[key] ~= nil then return iconCache[key] or nil end
-                    local frame = Instance.new("Frame")
-                    local label = Instance.new("ImageLabel")
-                    label.Name = "Label"
-                    label.Parent = frame
-                    pcall(ItemUtil.UpdateIcon, ItemUtil, frame, item)
-                    local found = false
-                    for _, child in ipairs(frame:GetDescendants()) do
-                        if child:IsA("ImageLabel") and child.Visible then
-                            local id = tostring(child.Image or ""):match("(%d+)")
-                            if id and id ~= "0" then found = id end
-                        end
-                    end
-                    frame:Destroy()
-                    iconCache[key] = found
-                    return found or nil
-                end
-                local function reward(item)
-                    local good, name = pcall(ItemUtil.GetName, ItemUtil, item)
-                    local okAmount, amount = pcall(ItemUtil.GetAmount, ItemUtil, item)
-                    return {
-                        name = good and type(name) == "string" and name or tostring(item.Name or item.Type or "Reward"),
-                        kind = tostring(item.Type or ""),
-                        amount = okAmount and tonumber(amount) or tonumber(item.Amount) or 1,
-                        icon = iconFor(item), shiny = item.Shiny == true, mythic = item.Mythic == true,
-                    }
-                end
-                task.delay(8, request)
-                addLeaderboards = function(payload)
-                    if os.clock() - requestedAt > 240 then request() end
-                    if type(latest) ~= "table" then return end
-                    local ranks, catalog = {}, {}
-                    local wantCatalog = os.clock() - catalogSentAt > 300
-                    local now = workspace:GetServerTimeNow()
-                    for id, periods in pairs(latest) do
-                        local info = type(boardData.Data) == "table" and boardData.Data[id] or {}
-                        local board = {id = tostring(id), name = tostring(info.DisplayName or info.Name or id), order = tonumber(info.Order) or 99, types = {}}
-                        for period, entries in pairs(type(periods) == "table" and periods or {}) do
-                            for rank, entry in ipairs(entries) do
-                                if tonumber(entry.UserId) == player.UserId then
-                                    table.insert(ranks, {board = tostring(id), type = tostring(period), rank = rank, amount = tonumber(entry.Amount) or 0})
-                                    break
-                                end
-                            end
-                            if wantCatalog and #entries > 0 then
-                                -- Top 100 as {username, amount, userId}, in rank order.
-                                local members = {}
-                                for index = 1, math.min(100, #entries) do
-                                    local entry = entries[index]
-                                    table.insert(members, {tostring(entry.Username or entry.DisplayName or "?"), tonumber(entry.Amount) or 0, tostring(entry.UserId or "")})
-                                end
-                                local tiers = {}
-                                for _, tier in ipairs(type(info.Rewards) == "table" and info.Rewards[period] or {}) do
-                                    if type(tier) == "table" and type(tier.Item) == "table" and #tiers < 8 then
-                                        local entry = reward(tier.Item)
-                                        entry.maxRank = tonumber(tier.MaxRank) or 1
-                                        local last = entries[math.min(entry.maxRank, #entries)]
-                                        entry.cutoff = last and tonumber(last.Amount) or 0
-                                        table.insert(tiers, entry)
-                                    end
-                                end
-                                table.insert(board.types, {type = tostring(period), resetsAt = resetsAt(period, now), entries = #entries,
-                                    top = {name = tostring(entries[1].DisplayName or entries[1].Username or "?"), amount = tonumber(entries[1].Amount) or 0},
-                                    rewards = tiers, members = members})
-                            end
-                        end
-                        if #board.types > 0 then table.insert(catalog, board) end
-                    end
-                    payload.leaderboardRanks = ranks
-                    if wantCatalog and #catalog > 0 then
-                        payload.leaderboards = catalog
-                        catalogSentAt = os.clock()
-                    end
-                end
-            end)
-
-            local hostIndex, nextDetailsAt, interval = 1, 0, 10
-            task.spawn(function()
-                task.wait(5)
-                while runtime.Active and actualGlobals._BGSI_TestHub == runtime do
-                    local key = dashboardKey()
-                    local profile = data() or {} -- Keep presence heartbeats alive while profile data loads.
-                    if profile then
-                        local rate = hatchRate(profile)
-                        local hatching = os.clock() - lastHatchAt < 15 or rate > 0
-                        local sentHatches = #pendingHatches
-                        local payload = {
-                            protocolVersion = 2, script = "bgsiscript", scriptVersion = runtime.ScriptVersion,
-                            version = runtime.ScriptVersion, userId = tostring(player.UserId), accountId = tostring(player.UserId),
-                            username = player.Name, displayName = player.DisplayName,
-                            headshotUrl = ("https://www.roblox.com/headshot-thumbnail/image?userId=%s&width=150&height=150&format=png"):format(tostring(player.UserId)),
-                            status = tostring(getgenv().ActivityStatus and getgenv().ActivityStatus.current or "Running"),
-                            gameName = "Bubble Gum Simulator INFINITY", placeId = tostring(game.PlaceId), jobId = tostring(game.JobId),
-                            isHatching = hatching, hatchRate = rate, luckPercent = luckPercent(profile),
-                            currentEgg = hatching and currentEgg or "",
-                            uptimeSeconds = math.floor(os.clock() - startedAt),
-                            serverCapacity = Players.MaxPlayers, serverPlayers = serverPlayers(),
-                            config = {
-                                dashboardPetStorageUsed = (function()
-                                    local good, used = pcall(StatsUtil.GetUsedPetStorage, StatsUtil, profile)
-                                    return good and tonumber(used) or 0
-                                end)(),
-                                dashboardPetStorageCapacity = (function()
-                                    local good, capacity = pcall(StatsUtil.GetMaxPetStorage, StatsUtil, profile)
-                                    return good and tonumber(capacity) or 0
-                                end)(),
-                            },
-                            hatches = sentHatches > 0 and {table.unpack(pendingHatches, 1, sentHatches)} or nil,
-                        }
-                        if os.clock() >= nextDetailsAt then
-                            local good, built = pcall(details, profile)
-                            if good then payload.playerDetails = built end
-                        end
-                        if addLeaderboards then pcall(addLeaderboards, payload) end
-                        local encoded = HttpService:JSONEncode(payload)
-                        for attempt = 1, #HOSTS do
-                            local host = HOSTS[hostIndex]
-                            local good, response = pcall(send, {
-                                Url = host .. "/api/v1/heartbeat", Method = "POST",
-                                Headers = key and {["Content-Type"] = "application/json", ["Authorization"] = "Bearer " .. key, ["X-Larplite-Protocol"] = "2"}
-                                    or {["Content-Type"] = "application/json", ["X-Bgsiscript"] = "1", ["X-Larplite-Protocol"] = "2"},
-                                Body = encoded,
-                            })
-                            local status = good and type(response) == "table" and tonumber(response.StatusCode or response.Status or response.status_code) or 0
-                            if status >= 200 and status < 300 then
-                                for _ = 1, sentHatches do table.remove(pendingHatches, 1) end
-                                if payload.playerDetails then nextDetailsAt = os.clock() + 60 end
-                                pcall(function()
-                                    local body = HttpService:JSONDecode(tostring(response.Body or response.body or ""))
-                                    interval = math.clamp(tonumber(body.heartbeatSeconds) or 10, 5, 60)
-                                end)
-                                break
-                            elseif status == 401 or status == 403 then
-                                interval = 120 -- wrong key or account not allowed; check rarely
-                                break
-                            end
-                            hostIndex = hostIndex % #HOSTS + 1
-                            interval = 30
-                        end
-                    end
-                    task.wait(interval)
-                end
-            end)
-        end)
-        if not ok then warn("[Qtrzip] Dashboard: " .. tostring(reason)) end
     end
 
     -- Qtrzip Leader fleet. Accounts on this PC share state through workspace files:
