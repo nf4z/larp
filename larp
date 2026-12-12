@@ -31,7 +31,7 @@ local modules = {
 	["chests"] = { path = "modules/chests/dddfb9396648bf0c2718.lua", bytes = 8207, blocks = 2 },
 	["potions"] = { path = "modules/potions/860f84ba52b7ee95244b.lua", bytes = 59439, blocks = 2 },
 	["rifts"] = { path = "modules/rifts/b051734413c9a32014dc.lua", bytes = 24165, blocks = 2 },
-	["game"] = { path = "modules/game/4dd432883585a7899c08.lua", bytes = 263471, blocks = 3 },
+	["game"] = { path = "modules/game/4dd432883585a7899c08.lua", bytes = 264799, blocks = 3 },
 	["enchant"] = { path = "modules/enchant/3c9d620a40839b4d93bd.lua", bytes = 9107, blocks = 3 },
 	["quests"] = { path = "modules/quests/f155291ffb7727ce80c8.lua", bytes = 18790, blocks = 2 },
 	["guilds"] = { path = "modules/guilds/f5f5270763a120767394.lua", bytes = 16307, blocks = 2 },
