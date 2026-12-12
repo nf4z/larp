@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 67 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 70 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 67 then
+if prior and prior.Starting and prior.Revision == 70 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 69, ScriptVersion = "v158", State = private}
+local runtime = {Starting = true, Revision = 70, ScriptVersion = "v159", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -2739,9 +2739,16 @@ local function getOrCreateLocalSessionId()
 end
 
 local function getCurrentActivityLabel()
-    local activity = getgenv().ActivityStatus
+    local env = getgenv()
+    local eggName = env.questEgg
+    if type(eggName) == "string" and eggName ~= "" then
+        return eggName
+    end
+    local activity = env.ActivityStatus
     local status = type(activity) == "table" and tostring(activity.current or "Idle") or "Idle"
     status = status:gsub("^%s+", ""):gsub("%s+$", "")
+    status = status:gsub("^Doing%s+", ""):gsub("%s+right now[%.!]*$", "")
+    status = status:gsub("^Hatching%s+", ""):gsub("%s+right now[%.!]*$", "")
     if status == "" then status = "Idle" end
     return status
 end
