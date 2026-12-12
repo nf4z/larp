@@ -8,10 +8,10 @@ This Worker maintains and edits one persistent Discord Components V2 message usi
 2. Set Worker secrets:
    - `npx wrangler secret put API_SECRET` — a long random key shared with the script's **Dashboard Relay Key** setting.
    - `npx wrangler secret put DISCORD_WEBHOOK_URL` — the full Discord webhook URL that originally created the target message.
-3. `DASHBOARD_MESSAGE_ID` is already set in `wrangler.toml` to `1579308704992591945`.
+3. `DASHBOARD_MESSAGE_ID` is already set in `wrangler.toml` to `1581441079926853693`.
 4. In BGSIScript's Webhook tab, set **Dashboard Relay URL** to the deployed Worker URL and **Dashboard Relay Key** to the same API_SECRET. Enable **Share Active Session** on each account you want listed.
 
-The message is edited in place with Components V2. Each account gets a row with Roblox display name, username, version, activity status, game/place, and headshot thumbnail. No duplicate messages are created. Accounts expire after 3 minutes without a heartbeat.
+The message is edited in place with Components V2. Accounts are grouped by Roblox server session. Each account row shows **DisplayName (Username) — Current Egg**. No duplicate messages are created. Accounts expire after 3 minutes without a heartbeat.
 
 Keep the Discord webhook URL in Cloudflare secrets, not in the Roblox script or public repository. The target message must have been created by this same webhook.
 
