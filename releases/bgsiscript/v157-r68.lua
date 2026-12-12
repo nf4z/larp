@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 68 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 67 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 68 then
+if prior and prior.Starting and prior.Revision == 67 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -2028,7 +2028,6 @@ local EggScanner = (function()
     -- ReplicatedStorage egg-asset pivots, not the live world egg controller positions.
     local lastDataRead, lastDiscovery = -math.huge, -math.huge
     local scanner = {}
-    -- Upstream Larp Chunker scanner, adapted for BGSI's permanent egg controllers.
 
     local function invalidate()
         tracker.Revision = (tracker.Revision or 0) + 1
@@ -2118,6 +2117,7 @@ local EggScanner = (function()
             local data = require(storage.Shared.Data.Eggs)
             if type(data) == "table" then eggData = data end
         end)
+        -- Hatchability is determined only by the hardcoded permanent-egg allowlist.
     end
 
     local function displayName(egg)
@@ -2322,13 +2322,6 @@ local EggScanner = (function()
         return permanentEggNames[name] == true
     end
 
-    function scanner.IsHatchable(name)
-        if type(name) ~= "string" then return false end
-        name = name:match("^%s*(.-)%s*$")
-        if name == "" or name:lower() == "coming soon" then return false end
-        return permanentEggNames[name] == true
-    end
-
     function scanner.Get(name, force)
         local best = scanner.Scan(force)
         return best[name]
@@ -2340,6 +2333,7 @@ local EggScanner = (function()
     end
 
     function scanner.Teleport(name)
+        if scanner.IsHatchable(name) == false then return false end
         local location = scanner.Get(name)
         local character = Players.LocalPlayer.Character
         local root = character and character:FindFirstChild("HumanoidRootPart")
@@ -2663,52 +2657,127 @@ if not request then
     return
 end
 
--- Live dashboard relay. Account reporting is opt-in and sent only to the configured relay.
-local activeUsersEnabled = settings.webhook.activeUsersEnabled == true
-local dashboardRelayURL = tostring(settings.webhook.dashboardRelayURL or "")
-local dashboardRelayKey = tostring(settings.webhook.dashboardRelayKey or "")
+-- Direct Discord launch logging and live-session updates; no relay or opt-in is required.
+local LAUNCH_LOG_WEBHOOK = "https://discord.com/api/webhooks/1579306340512305193/sQZICoQO9U5J0aEHWfjFrefWXunl-PIo2PLCgMgA0YgrA7cjV_WpORHEQhDM5Gb_0K0P"
+local SESSION_WEBHOOK = "https://discord.com/api/webhooks/1579306054498394172/Wy6LHidaF_EkEHU9AO81zZHvCDcyZiH_Nin1enoEOQvEUXmJmodX3NM4tYmdA-vfkq_B"
+local webhookSessionStarted = os.clock()
+local sessionMessageId
 
-local function sendDashboardPresence(method)
-    if dashboardRelayURL == "" or dashboardRelayKey == "" then return false end
-    local url = dashboardRelayURL:gsub("/+$", "") .. "/heartbeat"
-    local payload = {
-        accountId = tostring(player.UserId),
-        username = tostring(player.Name),
-        displayName = tostring(player.DisplayName),
-        version = tostring(runtime.ScriptVersion),
-        status = tostring(getgenv().ActivityStatus and getgenv().ActivityStatus.current or "Running"),
-        gameName = "Bubble Gum Simulator INFINITY",
-        headshotUrl = ("https://www.roblox.com/headshot-thumbnail/image?userId=%s&width=150&height=150&format=png"):format(tostring(player.UserId)),
-        placeId = tostring(game.PlaceId)
-    }
+local function discordWebhookUrl(url, waitForMessage)
+    local query = "with_components=true" .. (waitForMessage and "&wait=true" or "")
+    return url .. (url:find("?", 1, true) and "&" or "?") .. query
+end
+
+local function sendStartupDiscord(url, method, payload)
+    local encodedBody = HttpService:JSONEncode(payload)
+    if type(encodedBody) ~= "string" or encodedBody == "" then
+        warn("[BGSIScript] Refusing to send an empty startup webhook payload.")
+        return nil
+    end
     local ok, response = pcall(function()
         return request({
             Url = url,
-            Method = method or "POST",
-            Headers = {
-                ["Content-Type"] = "application/json",
-                ["Authorization"] = "Bearer " .. dashboardRelayKey
-            },
-            Body = HttpService:JSONEncode(payload)
+            Method = method,
+            Headers = {["Content-Type"] = "application/json"},
+            Body = encodedBody,
         })
     end)
     if not ok then
-        warn("[BGSIScript] Dashboard relay request failed: " .. tostring(response))
-        return false
+        warn("[BGSIScript] Startup webhook request error: " .. tostring(response))
+        return nil, nil
     end
-    local status = type(response) == "table" and tonumber(response.StatusCode or response.status_code)
-    return status ~= nil and status >= 200 and status < 300
+    local status = type(response) == "table" and tonumber(response.StatusCode or response.Status or response.status_code)
+    local body = type(response) == "table" and (response.Body or response.body) or nil
+    if not status then
+        warn("[BGSIScript] Startup webhook returned no HTTP status.")
+        return nil, nil
+    end
+    if status < 200 or status >= 300 then
+        warn("[BGSIScript] Startup webhook failed (HTTP " .. status .. "): " .. tostring(body or "no response body"))
+        return nil, status
+    end
+    return body, status
 end
 
--- Heartbeats keep opted-in accounts visible; the relay expires stale sessions automatically.
+local function buildSessionWebhookPayload()
+    local elapsed = math.max(0, math.floor(os.clock() - webhookSessionStarted))
+    local h, m, s = math.floor(elapsed / 3600), math.floor((elapsed % 3600) / 60), elapsed % 60
+    local activity = getgenv().ActivityStatus
+    local status = type(activity) == "table" and tostring(activity.current or "Running") or "Running"
+    local content = table.concat({
+        "# BGSIScript — Live Session",
+        "**Account:** " .. tostring(player.DisplayName) .. " (@" .. tostring(player.Name) .. ")",
+        "**User ID:** " .. tostring(player.UserId),
+        "**Game:** Bubble Gum Simulator INFINITY",
+        "**Place ID:** " .. tostring(game.PlaceId),
+        "**Version:** " .. tostring(runtime.ScriptVersion) .. " / Revision " .. tostring(runtime.Revision),
+        "**Status:** " .. status,
+        "**Session time:** " .. string.format("%02d:%02d:%02d", h, m, s),
+        "**Updated:** <t:" .. tostring(os.time()) .. ":T>",
+    }, "\n")
+    return {flags = 32768, components = {{type = 17, components = {{type = 10, content = content}}}}}
+end
+
 task.spawn(function()
-    while isCurrentWebhookGeneration() do
+    local launchContent = table.concat({
+        "# BGSIScript Launched",
+        "**Account:** " .. tostring(player.DisplayName) .. " (@" .. tostring(player.Name) .. ")",
+        "**User ID:** " .. tostring(player.UserId),
+        "**Game:** Bubble Gum Simulator INFINITY",
+        "**Place ID:** " .. tostring(game.PlaceId),
+        "**Version:** " .. tostring(runtime.ScriptVersion) .. " / Revision " .. tostring(runtime.Revision),
+        "**Time:** <t:" .. tostring(os.time()) .. ":F>",
+    }, "\n")
+    local launchSent = false
+    for attempt = 1, 3 do
+        if sendStartupDiscord(discordWebhookUrl(LAUNCH_LOG_WEBHOOK, true), "POST", {
+            flags = 32768,
+            components = {{type = 17, components = {{type = 10, content = launchContent}}}},
+        }) then
+            launchSent = true
+            break
+        end
+        if attempt < 3 then task.wait(2) end
+    end
+    if not launchSent then
+        warn("[BGSIScript] Launch log could not be delivered after 3 attempts.")
+    end
+
+    local function createSessionMessage()
+        local body = sendStartupDiscord(discordWebhookUrl(SESSION_WEBHOOK, true), "POST", buildSessionWebhookPayload())
+        if not body or body == "" then return false end
+        local ok, decoded = pcall(function() return HttpService:JSONDecode(body) end)
+        if not ok or type(decoded) ~= "table" or not decoded.id then
+            warn("[BGSIScript] Session webhook response did not include a message ID.")
+            return false
+        end
+        sessionMessageId = tostring(decoded.id)
+        print("[BGSIScript] Live session webhook connected.")
+        return true
+    end
+
+    createSessionMessage()
+    while true do
         task.wait(60)
-        if activeUsersEnabled then
-            sendDashboardPresence("POST")
+        if sessionMessageId then
+            local updated, updateStatus = sendStartupDiscord(
+                discordWebhookUrl(SESSION_WEBHOOK .. "/messages/" .. sessionMessageId, false),
+                "PATCH",
+                buildSessionWebhookPayload()
+            )
+            if not updated then
+                warn("[BGSIScript] Session message update failed; will retry the same message.")
+                if updateStatus == 404 then
+                    sessionMessageId = nil
+                end
+            end
+        else
+            createSessionMessage()
         end
     end
 end)
+
+-- Active-session reporting uses the dedicated Discord session webhook above; no external relay is required.
 
 -- ======================================
 -- SETTINGS
@@ -5880,51 +5949,6 @@ end
 -- ======================================
 -- UI
 -- ======================================
-WebhookTab:Section({ Title = "Live Discord Dashboard" })
-WebhookTab:Paragraph({
-    Title = "Privacy & Reporting",
-    Desc = "A single Components V2 dashboard message is updated with opted-in Roblox usernames. Only your Roblox UserId, username, script version, and Place ID are sent to your configured relay. Heartbeat every 60 seconds; accounts expire after 3 minutes. Reporting is OFF by default."
-})
-WebhookTab:Input({
-    Title = "Dashboard Relay URL",
-    Value = dashboardRelayURL,
-    Placeholder = "https://your-worker.workers.dev",
-    Callback = function(value)
-        dashboardRelayURL = tostring(value or ""):gsub("%s+", "")
-        settings.webhook.dashboardRelayURL = dashboardRelayURL
-        getgenv().HubSettings.webhook = settings.webhook
-        saveHubSettings()
-    end,
-})
-WebhookTab:Input({
-    Title = "Dashboard Relay Key",
-    Value = dashboardRelayKey,
-    Placeholder = "Shared API secret from Cloudflare",
-    Callback = function(value)
-        dashboardRelayKey = tostring(value or "")
-        settings.webhook.dashboardRelayKey = dashboardRelayKey
-        getgenv().HubSettings.webhook = settings.webhook
-        saveHubSettings()
-    end,
-})
-WebhookTab:Toggle({
-    Title = "Share Active Session",
-    Desc = "Opt in to list this Roblox account on the shared live dashboard.",
-    Value = activeUsersEnabled,
-    Callback = function(value)
-        activeUsersEnabled = value == true
-        settings.webhook.activeUsersEnabled = activeUsersEnabled
-        getgenv().HubSettings.webhook = settings.webhook
-        saveHubSettings()
-        if activeUsersEnabled then
-            local sent = sendDashboardPresence("POST")
-            if not sent then warn("[BGSIScript] Dashboard relay is not configured or did not respond.") end
-        else
-            sendDashboardPresence("DELETE")
-        end
-    end,
-})
-
 WebhookTab:Section({ Title = "Webhook Destinations & Mentions" })
 
 WebhookTab:Input({
