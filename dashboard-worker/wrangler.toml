@@ -3,7 +3,7 @@ main = "src/index.js"
 compatibility_date = "2026-12-06"
 
 [vars]
-DASHBOARD_MESSAGE_ID = "1579308704992591945"
+DASHBOARD_MESSAGE_ID = "1581441079926853693"
 
 [durable_objects]
 bindings = [

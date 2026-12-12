@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.12.12.2"
+activeStates.BGSI_Lite_ScriptVersion = "2026.12.12.3"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -21157,6 +21157,8 @@ do
 								protocolVersion = 2,
 								scriptVersion = activeStates.BGSI_Lite_ScriptVersion,
 								userId = tostring(LocalPlayer.UserId),
+								sessionId = tostring(game.JobId),
+								currentEgg = currentEggName ~= "None" and currentEggName or "None",
 								username = LocalPlayer.Name,
 								displayName = LocalPlayer.DisplayName,
 								status = dashboardActivity,
