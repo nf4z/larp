@@ -2656,7 +2656,7 @@ local function sendLaunchLog()
             }},
         }},
     }
-    local ok, response = discordRequest(LAUNCH_LOG_WEBHOOK .. "?wait=true", "POST", payload)
+    local ok, response = discordRequest(LAUNCH_LOG_WEBHOOK .. "?wait=true&with_components=true", "POST", payload)
     if ok then
         print("[BGSIScript] Launch log delivered to Discord (HTTP " .. tostring(response.StatusCode or response.Status or "success") .. ").")
         return true
@@ -2726,7 +2726,7 @@ local function updateSessionMessage()
     end
     if count == 0 then table.insert(lines, "_No active sessions._") end
     local editPayload = {flags=32768, components={{type=17, components={{type=10, content=table.concat(lines, "\n")}}}}}
-    local edited, editResponse = discordRequest(messageUrl, "PATCH", editPayload)
+    local edited, editResponse = discordRequest(messageUrl .. "?with_components=true", "PATCH", editPayload)
     if not edited then warn("[BGSIScript] Session message update failed: " .. tostring(type(editResponse) == "table" and (editResponse.StatusCode or editResponse.Status) or editResponse)) end
     return edited
 end
