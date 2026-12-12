@@ -3115,6 +3115,37 @@ do
 			local httpTable = rawget(activeStates, "http")
 			dashboardRequest = type(httpTable) == "table" and rawget(httpTable, "request") or nil
 		end
+		local discoveredDashboardRelayPort
+		local dashboardRelayDiscoveryAt = 0
+		local function discoverDashboardRelay(force)
+			if not force and discoveredDashboardRelayPort and tick() - dashboardRelayDiscoveryAt < 5 then
+				return discoveredDashboardRelayPort
+			end
+			discoveredDashboardRelayPort = nil
+			dashboardRelayDiscoveryAt = tick()
+			for port = 17676, 17700 do
+				local probeOk, probe = pcall(dashboardRequest, {
+					Url = "http://127.0.0.1:" .. tostring(port) .. "/v1/health",
+					Method = "GET",
+					Headers = { ["Accept"] = "application/json" },
+					Timeout = 0.25,
+				})
+				if probeOk and type(probe) == "table" then
+					local status = tonumber(probe.StatusCode or probe.Status or probe.status_code)
+					local body = tostring(probe.Body or probe.body or "")
+					if not status or (status >= 200 and status < 300) then
+						local decodeOk, health = pcall(HttpService.JSONDecode, HttpService, body)
+						if decodeOk and type(health) == "table" and health.ok == true
+							and health.relay == true and tonumber(health.protocol) == 2
+							and tonumber(health.port) == port then
+							discoveredDashboardRelayPort = port
+							return port
+						end
+					end
+				end
+			end
+			return nil
+		end
 		local function sendDashboardHeartbeat(encodedPayload, useRelay)
 			local function post(url, upstream)
 				return pcall(dashboardRequest, {
@@ -3132,7 +3163,12 @@ do
 			end
 			local requestOk, response
 			if useRelay then
-				requestOk, response = post("http://127.0.0.1:17676/v1/heartbeat", dashboardEndpoint)
+				local relayPort = discoverDashboardRelay()
+				if relayPort then
+					requestOk, response = post("http://127.0.0.1:" .. tostring(relayPort) .. "/v1/heartbeat", dashboardEndpoint)
+				else
+					requestOk, response = false, nil
+				end
 			else
 				local path = dashboardEndpoint:match("^https?://[^/]+(/.*)$") or "/api/proxy/heartbeat"
 				for _, host in ipairs(activeStates.BGSI_Lite_DashboardHosts()) do
