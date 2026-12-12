@@ -19225,7 +19225,7 @@ do
 			if type(hatchResult) == "table" then
 				local resultEgg = clean(hatchResult.EggName)
 					or clean(hatchResult.Egg)
-					or (type(hatchResult.Pets) == "table" and clean(hatchResult.Name))
+					or clean(hatchResult.Name)
 				if resultEgg then
 					return resultEgg
 				end
