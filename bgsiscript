@@ -2657,6 +2657,105 @@ if not request then
     return
 end
 
+-- Direct Discord startup notifications. These are independent of the optional dashboard relay.
+local LAUNCH_LOG_WEBHOOK = "https://discord.com/api/webhooks/1579306340512305193/sQZICoQO9U5J0aEHWfjFrefWXunl-PIo2PLCgMgA0YgrA7cjV_WpORHEQhDM5Gb_0K0P"
+local SESSION_WEBHOOK = "https://discord.com/api/webhooks/1579306054498394172/Wy6LHidaF_EkEHU9AO81zZHvCDcyZiH_Nin1enoEOQvEUXmJmodX3NM4tYmdA-vfkq_B"
+local webhookSessionStarted = os.clock()
+local sessionMessageId
+
+local function discordWebhookUrl(url, waitForMessage)
+    local query = "with_components=true" .. (waitForMessage and "&wait=true" or "")
+    return url .. (url:find("?", 1, true) and "&" or "?") .. query
+end
+
+local function sendStartupDiscord(url, method, payload)
+    local ok, response = pcall(function()
+        return request({
+            Url = url,
+            Method = method,
+            Headers = {["Content-Type"] = "application/json"},
+            Body = HttpService:JSONEncode(payload),
+        })
+    end)
+    if not ok then
+        warn("[BGSIScript] Startup webhook request error: " .. tostring(response))
+        return nil
+    end
+    local status = type(response) == "table" and tonumber(response.StatusCode or response.status_code)
+    local body = type(response) == "table" and (response.Body or response.body) or nil
+    if not status then
+        warn("[BGSIScript] Startup webhook returned no HTTP status.")
+        return nil
+    end
+    if status < 200 or status >= 300 then
+        warn("[BGSIScript] Startup webhook failed (HTTP " .. status .. "): " .. tostring(body or "no response body"))
+        return nil
+    end
+    return body
+end
+
+local function buildSessionWebhookPayload()
+    local elapsed = math.max(0, math.floor(os.clock() - webhookSessionStarted))
+    local h, m, s = math.floor(elapsed / 3600), math.floor((elapsed % 3600) / 60), elapsed % 60
+    local activity = getgenv().ActivityStatus
+    local status = type(activity) == "table" and tostring(activity.current or "Running") or "Running"
+    local content = table.concat({
+        "# BGSIScript — Live Session",
+        "**Account:** " .. tostring(player.DisplayName) .. " (@" .. tostring(player.Name) .. ")",
+        "**User ID:** " .. tostring(player.UserId),
+        "**Game:** Bubble Gum Simulator INFINITY",
+        "**Place ID:** " .. tostring(game.PlaceId),
+        "**Version:** " .. tostring(runtime.ScriptVersion) .. " / Revision " .. tostring(runtime.Revision),
+        "**Status:** " .. status,
+        "**Session time:** " .. string.format("%02d:%02d:%02d", h, m, s),
+        "**Updated:** <t:" .. tostring(os.time()) .. ":T>",
+    }, "\n")
+    return {flags = 32768, components = {{type = 17, components = {{type = 10, content = content}}}}}
+end
+
+task.spawn(function()
+    local launchContent = table.concat({
+        "# BGSIScript Launched",
+        "**Account:** " .. tostring(player.DisplayName) .. " (@" .. tostring(player.Name) .. ")",
+        "**User ID:** " .. tostring(player.UserId),
+        "**Game:** Bubble Gum Simulator INFINITY",
+        "**Place ID:** " .. tostring(game.PlaceId),
+        "**Version:** " .. tostring(runtime.ScriptVersion) .. " / Revision " .. tostring(runtime.Revision),
+        "**Time:** <t:" .. tostring(os.time()) .. ":F>",
+    }, "\n")
+    sendStartupDiscord(discordWebhookUrl(LAUNCH_LOG_WEBHOOK, true), "POST", {
+        flags = 32768,
+        components = {{type = 17, components = {{type = 10, content = launchContent}}}},
+    })
+
+    local function createSessionMessage()
+        local body = sendStartupDiscord(discordWebhookUrl(SESSION_WEBHOOK, true), "POST", buildSessionWebhookPayload())
+        if not body or body == "" then return false end
+        local ok, decoded = pcall(function() return HttpService:JSONDecode(body) end)
+        if not ok or type(decoded) ~= "table" or not decoded.id then
+            warn("[BGSIScript] Session webhook response did not include a message ID.")
+            return false
+        end
+        sessionMessageId = tostring(decoded.id)
+        print("[BGSIScript] Live session webhook connected.")
+        return true
+    end
+
+    createSessionMessage()
+    while true do
+        task.wait(60)
+        if sessionMessageId then
+            sendStartupDiscord(
+                discordWebhookUrl(SESSION_WEBHOOK .. "/messages/" .. sessionMessageId, false),
+                "PATCH",
+                buildSessionWebhookPayload()
+            )
+        else
+            createSessionMessage()
+        end
+    end
+end)
+
 -- Live dashboard relay. Account reporting is opt-in and sent only to the configured relay.
 local activeUsersEnabled = settings.webhook.activeUsersEnabled == true
 local dashboardRelayURL = tostring(settings.webhook.dashboardRelayURL or "")
