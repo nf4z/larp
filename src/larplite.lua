@@ -20952,6 +20952,9 @@ do
 						-- The dashboard's egg icons come from a third-party catalog that lags
 						-- behind the game, so a newly added egg shows a generic placeholder.
 						-- The game already knows the real asset; send it.
+						-- Clear the previous egg icon first: if the new egg has no usable
+						-- image yet, never keep displaying the prior egg's thumbnail.
+						dashboardConfig.dashboardCurrentEggIcon = ""
 						pcall(function()
 							local currentEggName = tostring(activeStates.BGSI_Lite_CurrentEggName or "")
 							if
