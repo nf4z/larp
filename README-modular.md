@@ -92,3 +92,7 @@ Larplite's webhook image resolver follows the supplied game's `PetBuilder.Image`
 
 `tools/port_webhook_icons.py` embeds the resolver when modules are rebuilt. Run `python tools/test_webhook_pet_icons.py` for the real native PetBuilder fixture, variant selection, request fallbacks, pending/batch recovery, bounded cache/expiry and the actual normal/XL Discord V2 renderer. `python tools/test_modules.py` verifies generated compilation, statement order, loader and config behavior. Tests are offline and send no Discord messages; live Roblox API and Discord delivery were not available for verification.
 
+## Rust app local relay auto-discovery (2026.12)
+
+Larp now discovers the Rust control-center relay automatically. The app binds the first available loopback port in `17676-17700`; the script probes that range through `/v1/health`, validates the protocol and reported port, caches the result briefly, and sends protocol-v2 heartbeats to the discovered `/v1/heartbeat` endpoint. No hard-coded port setting or manual executor configuration is needed. If no local relay is found, Larp falls back to its existing direct dashboard heartbeat path. The generated `modules/game` output and `modules-manifest.json` must be committed with `src/larplite.lua`; `tools/build_modules.py` remains the canonical regeneration path.
+
