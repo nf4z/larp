@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 84 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 85 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 84 then
+if prior and prior.Starting and prior.Revision == 85 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 84, ScriptVersion = "v173", State = private}
+local runtime = {Starting = true, Revision = 85, ScriptVersion = "v174", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -3384,8 +3384,8 @@ end
 -- Every account edits only its own line: read the message, drop lines older than
 -- ACTIVE_STALE_AFTER, replace its own line, write it back, then re-check that it stuck.
 -- Each line's last-update time is stored invisibly as zero-width characters at its end, so
--- the board shows only names. Session = hash of the executor's hardware ID (every account on
--- one PC), else this machine's shared session file, else the account alone.
+-- the board shows only names. Session = this PC's shared session file in the executor
+-- workspace (every account on one PC), else the account alone.
 local ACTIVE_REFRESH = 60
 local ACTIVE_STALE_AFTER = 180
 local ACTIVE_HEADER = "^### Session `?([%w]+)`?"
@@ -3408,19 +3408,17 @@ end
 local sessionCode
 local function activeSessionCode()
     if sessionCode then return sessionCode end
-    local hwid
-    for _, fn in ipairs({gethwid or false, get_hwid or false, gethardwareid or false}) do
-        if type(fn) == "function" then
-            local ok, value = pcall(fn)
-            if ok and type(value) == "string" and #value >= 8 then hwid = value; break end
-        end
-    end
-    if hwid then
-        sessionCode = shortCode("hwid:" .. hwid)
+    -- The executor's shared workspace file is the same for every account on this PC.
+    -- gethwid() is not: executors return a different value for each Roblox client, which
+    -- put every account in its own session (v173).
+    local ok, code = pcall(getOrCreateLocalSessionId)
+    local source = "shared session file"
+    if ok and code then
+        sessionCode = code
     else
-        local ok, code = pcall(getOrCreateLocalSessionId)
-        sessionCode = ok and code or shortCode("roblox:" .. tostring(player.UserId))
+        sessionCode, source = shortCode("roblox:" .. tostring(player.UserId)), "this account only (no executor file access)"
     end
+    print("[BGSIScript] Active Users session " .. sessionCode .. " from " .. source)
     return sessionCode
 end
 
