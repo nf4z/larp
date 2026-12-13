@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 81 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 82 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 81 then
+if prior and prior.Starting and prior.Revision == 82 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 81, ScriptVersion = "v170", State = private}
+local runtime = {Starting = true, Revision = 82, ScriptVersion = "v171", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -822,6 +822,7 @@ local function applyBgsiSettings()
     set("minigames", "autoCartEscape", bool(minigame.CART_ESCAPE))
     set("minigames", "cartDifficulty", str(minigame.CART_DIFFICULTY))
     set("intro", "enabled", bool(misc.SKIP_INTRO))
+    set("effects", "lowGraphics", bool(misc.LOW_GRAPHICS))
 
     print("[@qtrzip] Applied getgenv().bgsiSettings")
 end
@@ -2510,12 +2511,24 @@ local EggScanner = (function()
         end
     end
 
+    local assetEggNames = {}
     local function readEggData()
         if tick() - lastDataRead < 5 then return end
         lastDataRead = tick()
         pcall(function()
             local data = require(storage.Shared.Data.Eggs)
             if type(data) == "table" then eggData = data end
+        end)
+        -- Special eggs such as the Infinity Egg have no Shared.Data.Eggs entry; their
+        -- models live in Assets.Eggs (the same source larp's scanner accepts).
+        pcall(function()
+            local folder = storage:FindFirstChild("Assets")
+            folder = folder and folder:FindFirstChild("Eggs")
+            if folder then
+                local names = {}
+                for _, child in ipairs(folder:GetChildren()) do names[child.Name] = true end
+                assetEggNames = names
+            end
         end)
         -- Hatchability is determined only by the hardcoded permanent-egg allowlist.
     end
@@ -2524,6 +2537,7 @@ local EggScanner = (function()
     -- Placeholders are still rejected by validEgg's live-controller and Coming Soon checks.
     local function knownEgg(name)
         return permanentEggNames[name] == true or type(eggData[name]) == "table"
+            or assetEggNames[name] == true or name == "Infinity Egg"
     end
 
     local function displayName(egg)
@@ -2558,7 +2572,7 @@ local EggScanner = (function()
         return false
     end
 
-    local function validEgg(egg, name)
+    local function validEgg(egg, name, fromChunker)
         if type(name) ~= "string" or name == "" then return false end
         local lower = name:lower()
         if lower == "coming soon" or lower:find("coming soon", 1, true) then return false end
@@ -2572,10 +2586,16 @@ local EggScanner = (function()
         -- In the supplied game file, live egg controllers are Models with direct
         -- Root and Prompt parts. Decorative Common Egg clones in Rendered.Generic
         -- only contain a Hitbox, so they fail this structural check.
+        -- Chunker entries are the game's own egg controllers (larp trusts them as-is); some,
+        -- like the Infinity Egg, have no Prompt. Rendered fallbacks still need Root + Prompt
+        -- (or the Egg tag) so decorative clones are skipped.
         if typeof(egg) ~= "Instance" or not egg:IsA("Model") or egg.Name ~= name then return false end
-        local root = egg:FindFirstChild("Root")
-        local prompt = egg:FindFirstChild("Prompt")
-        if not root or not root:IsA("BasePart") or not prompt then return false end
+        if not fromChunker then
+            local root = egg:FindFirstChild("Root")
+            local prompt = egg:FindFirstChild("Prompt")
+            local tagged = collection:HasTag(egg, "Egg")
+            if not root or not root:IsA("BasePart") or not (prompt or tagged) then return false end
+        end
         if hasComingSoonMarker(egg) then return false end
 
         -- The placeholder controller is named "Coming Soon" in the supplied
@@ -2606,7 +2626,13 @@ local EggScanner = (function()
         local root = egg:FindFirstChild("Root")
         if root and root:IsA("BasePart") then return root.Position end
         -- Chunker:Add captures the actual spawn position and is a safe fallback.
-        return toPosition(tracker.Positions[egg])
+        local captured = toPosition(tracker.Positions[egg])
+        if captured then return captured end
+        -- Last resort (larp's getEggPosition): the model pivot, while it is in the world.
+        if egg:IsA("Model") and egg:IsDescendantOf(workspace) then
+            local ok, pivot = pcall(function() return egg:GetPivot().Position end)
+            if ok then return pivot end
+        end
     end
 
     -- These two Common Egg controllers are known false positives/placeholders.
@@ -2677,7 +2703,7 @@ local EggScanner = (function()
             -- Ignore individual stale/inaccessible objects, not the whole scan.
             pcall(function()
                 local name = displayName(egg)
-                if not validEgg(egg, name) then return end
+                if not validEgg(egg, name, chunker ~= nil) then return end
                 local exact = exactPosition(egg)
                 if not exact then return end
                 -- Explicitly exclude the two known fake Common Egg placements.
@@ -8189,23 +8215,37 @@ local function getTimeUntilReset()
     return "Unknown"
 end
 
--- Repeat the same hatch request used by Auto Hatch without simulating input.
+-- Press E at the egg like a player (the game's egg prompt hatches on E), as larp does.
+-- Tabs without VirtualInputManager (headless) fall back to the paced HatchEgg remote.
+local spamInput
+pcall(function() spamInput = game:GetService("VirtualInputManager") end)
+local function pressE()
+    if not spamInput then return false end
+    return (pcall(function()
+        spamInput:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+        spamInput:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+    end))
+end
 local function startSpamE()
     if spamEThread then return end
     spamEThread = task.spawn(function()
         while spamEEnabled do
-            local eggToHatch
-            if getgenv().questActive and getgenv().questEgg then
-                eggToHatch = getgenv().questEgg
-            elseif bountyEnabled then
-                eggToHatch = currentBountyEgg
+            if pressE() then
+                task.wait(0.05)
             else
-                eggToHatch = selectedEgg
+                local eggToHatch
+                if getgenv().questActive and getgenv().questEgg then
+                    eggToHatch = getgenv().questEgg
+                elseif bountyEnabled then
+                    eggToHatch = currentBountyEgg
+                else
+                    eggToHatch = selectedEgg
+                end
+                if type(eggToHatch) == "string" and eggToHatch ~= "" and eggToHatch ~= "Unknown" then
+                    getgenv().PacedHatch(eggToHatch, HATCH_AMOUNT)
+                end
+                task.wait(0.1)
             end
-            if type(eggToHatch) == "string" and eggToHatch ~= "" and eggToHatch ~= "Unknown" then
-                getgenv().PacedHatch(eggToHatch, HATCH_AMOUNT)
-            end
-            task.wait(0.1)
         end
         spamEThread = nil
     end)
@@ -8455,7 +8495,7 @@ EggsTab:Toggle({
 
 EggsTab:Toggle({
     Title = "Auto Spam E",
-    Desc = "Repeatedly hatches the selected, bounty, or quest egg without simulating keypresses",
+    Desc = "Presses E at the egg you are standing at (uses the hatch remote where key presses are unavailable)",
     Value = spamEEnabled,
     Callback = function(v)
         spamEEnabled = v
@@ -14197,9 +14237,68 @@ local function safeSet(obj, prop, value)
     runtime.Set(obj, prop, value)
 end
 
+-- Each effect walks Workspace and Lighting in 25 ms slices on its own thread. The old passes
+-- walked all of `game` without yielding, which froze the client, got the thread stopped on
+-- ZeroFarm (it stops code that runs ~250 ms without yielding) and could error on CoreGui.
+local effectsBusy = false
+local function sweep(label, apply)
+    if effectsBusy then print("[FPS] " .. label .. " skipped: another effect is still running"); return end
+    effectsBusy = true
+    task.spawn(function()
+        local count, last = 0, os.clock()
+        for _, root in ipairs({workspace, Lighting}) do
+            local ok, list = pcall(root.GetDescendants, root)
+            if ok then
+                for _, v in ipairs(list) do
+                    if not runtime.Active then break end
+                    local good, changed = pcall(apply, v)
+                    if good and changed then count = count + 1 end
+                    if os.clock() - last > 0.025 then task.wait(); last = os.clock() end
+                end
+            end
+        end
+        effectsBusy = false
+        print("[FPS] " .. label .. ": " .. count .. " changes")
+    end)
+end
+
+local function off(v, prop, value)
+    if v[prop] == value then return false end
+    runtime.Set(v, prop, value)
+    return true
+end
+
+local function isEffect(v)
+    return v:IsA("ParticleEmitter") or v:IsA("Beam") or v:IsA("Trail") or v:IsA("Smoke")
+        or v:IsA("Fire") or v:IsA("Sparkles") or v:IsA("Explosion")
+end
+
+-- One instance of the aggressive boost; also applied to parts that stream in later.
+local function jmxApply(v)
+    if v:IsA("MeshPart") then
+        local a = off(v, "TextureID", "")
+        local b = off(v, "CastShadow", false)
+        return a or b
+    elseif v:IsA("BasePart") then
+        local a = off(v, "Material", Enum.Material.Plastic)
+        local b = off(v, "Reflectance", 0)
+        local c = off(v, "CastShadow", false)
+        return a or b or c
+    elseif v:IsA("SpecialMesh") then
+        return off(v, "TextureId", "")
+    elseif isEffect(v) then
+        return v:IsA("Explosion") and off(v, "Visible", false) or off(v, "Enabled", false)
+    elseif v:IsA("Decal") or v:IsA("Texture") then
+        return off(v, "Transparency", 1)
+    elseif v:IsA("PostEffect") then
+        return off(v, "Enabled", false)
+    end
+    return false
+end
+
 local function fpsJMX()
     -- ZeroFarm sets the tab frame rate in script settings; a higher cap only costs CPU there.
-    if getfpscap and not private.IsZeroFarm then
+    if getfpscap and setfpscap and not private.IsZeroFarm then
         local oldCap = getfpscap()
         table.insert(runtime.Restore, function() setfpscap(oldCap) end)
         setfpscap(120)
@@ -14207,111 +14306,69 @@ local function fpsJMX()
     runtime.Set(Lighting, "GlobalShadows", false)
     runtime.Set(Lighting, "ShadowSoftness", 0)
     runtime.Set(Lighting, "FogEnd", 9e9)
-    -- Preserve the current rendering technology.
-    -- Preserve the current rendering quality.
-    if workspace.CurrentCamera then
-        for _, child in ipairs(workspace.CurrentCamera:GetChildren()) do runtime.Set(child, "Parent", nil) end
-    end
-    for _, v in ipairs(workspace:GetDescendants()) do
-        if v:IsA("BasePart") and not v:IsA("MeshPart") then
-            runtime.Set(v, "Material", Enum.Material.Plastic)
-            runtime.Set(v, "Reflectance", 0)
-            runtime.Set(v, "CastShadow", false)
-        end
-        if v:IsA("MeshPart") then
-            runtime.Set(v, "MeshId", "")
-            runtime.Set(v, "TextureID", "")
-        end
-        if v:IsA("SpecialMesh") then
-            runtime.Set(v, "MeshId", "")
-            runtime.Set(v, "TextureId", "")
-        end
-        if v:IsA("ParticleEmitter") or v:IsA("Explosion") then
-            runtime.Set(v, "Enabled", false)
-        end
-        if v:IsA("Decal") then
-            runtime.Set(v, "Texture", "")
-        end
-    end
-    print("[FPS] JMX FPS Boost applied!")
+    sweep("JMX FPS Boost", jmxApply)
 end
 
 local function fps1_DisableParticles()
-    local count = 0
-    for _, v in pairs(game:GetDescendants()) do
-        if v:IsA("BasePart") then
-            safeSet(v, "Material", Enum.Material.SmoothPlastic)
-            count = count + 1
-        end
-        if v:IsA("ParticleEmitter") or v:IsA("Smoke") or v:IsA("Fire") or v:IsA("Sparkles") then
-            safeSet(v, "Enabled", false)
-            count = count + 1
-        end
-        if v:IsA("BloomEffect") or v:IsA("BlurEffect") or v:IsA("DepthOfFieldEffect") or v:IsA("SunRaysEffect") or v:IsA("ColorCorrectionEffect") then
-            safeSet(v, "Enabled", false)
-            count = count + 1
-        end
-        if v:IsA("Decal") or v:IsA("Texture") then
-            safeSet(v, "Transparency", 1)
-            count = count + 1
-        end
-        if v:IsA("Sky") then
-            safeSet(v, "Parent", nil)
-            count = count + 1
-        end
-        if count % 500 == 0 then task.wait(0.01) end
-    end
-    print("[FPS] Disabled " .. count .. " effects")
+    sweep("Disable Particles & Materials", function(v)
+        if v:IsA("BasePart") then return off(v, "Material", Enum.Material.SmoothPlastic) end
+        if isEffect(v) then return v:IsA("Explosion") and off(v, "Visible", false) or off(v, "Enabled", false) end
+        if v:IsA("PostEffect") then return off(v, "Enabled", false) end
+        if v:IsA("Decal") or v:IsA("Texture") then return off(v, "Transparency", 1) end
+        if v:IsA("Sky") then runtime.Set(v, "Parent", nil); return true end
+        return false
+    end)
 end
 
 local function fps2_HidePets()
-    local count = 0
-    for _, v in pairs(game:GetDescendants()) do
-        if v:IsA("ParticleEmitter") or v:IsA("Beam") or v:IsA("Trail") then
-            if v.Enabled then
-                runtime.Set(v, "Enabled", false)
-                count = count + 1
+    sweep("Hide Pets & Effects", function(v)
+        if v:IsA("ParticleEmitter") or v:IsA("Beam") or v:IsA("Trail") then return off(v, "Enabled", false) end
+        if v:IsA("BasePart") and v.Transparency < 1 then
+            local model = v:FindFirstAncestorWhichIsA("Model")
+            while model do
+                if model.Parent and model.Parent.Name == "Pets" then return off(v, "Transparency", 1) end
+                model = model.Parent and model.Parent:FindFirstAncestorWhichIsA("Model")
             end
         end
-        if v:IsA("Model") and v.Parent and v.Parent.Name == "Pets" then
-            for _, part in ipairs(v:GetDescendants()) do
-                if part:IsA("BasePart") and part.Transparency < 1 then
-                    runtime.Set(part, "Transparency", 1)
-                    count = count + 1
-                end
-            end
-        end
-        if count % 500 == 0 then task.wait(0.01) end
-    end
-    print("[FPS] Disabled " .. count .. " pet effects")
+        return false
+    end)
 end
 
 local function fps3_RemoveTextures()
-    local count = 0
-    for _, v in pairs(game:GetDescendants()) do
-        if v:IsA("Decal") or v:IsA("Texture") then
-            runtime.Set(v, "Texture", "")
-            count = count + 1
-        end
-        if v:IsA("ParticleEmitter") or v:IsA("Beam") or v:IsA("Trail") or v:IsA("Sparkles") then
-            if v.Enabled then
-                runtime.Set(v, "Enabled", false)
-                count = count + 1
-            end
-        end
-        if v:IsA("BasePart") and v.Material ~= Enum.Material.SmoothPlastic then
-            runtime.Set(v, "Material", Enum.Material.SmoothPlastic)
-            count = count + 1
-        end
-        if v:IsA("BasePart") and v.CastShadow then
-            runtime.Set(v, "CastShadow", false)
-            count = count + 1
-        end
-        if count % 1000 == 0 then task.wait(0.01) end
-    end
     runtime.Set(Lighting, "GlobalShadows", false)
     runtime.Set(Lighting, "Outlines", false)
-    print("[FPS] Disabled " .. count .. " effects")
+    sweep("Remove Shadows & Textures", function(v)
+        if v:IsA("Decal") or v:IsA("Texture") then return off(v, "Texture", "") end
+        if v:IsA("ParticleEmitter") or v:IsA("Beam") or v:IsA("Trail") or v:IsA("Sparkles") then return off(v, "Enabled", false) end
+        if v:IsA("BasePart") then
+            local a = off(v, "Material", Enum.Material.SmoothPlastic)
+            local b = off(v, "CastShadow", false)
+            return a or b
+        end
+        return false
+    end)
+end
+
+-- Saved Low Graphics toggle: the game's own Settings > Low Detail Mode, the JMX boost, and
+-- the boost applied to anything that streams in while it is on.
+local effectSettings = type(getgenv().HubSettings.effects) == "table" and getgenv().HubSettings.effects or {}
+getgenv().HubSettings.effects = effectSettings
+local lowGraphicsConnection
+local function gameLowDetail(on)
+    pcall(function()
+        local data = LocalData:Get()
+        local current = data and data.Settings and data.Settings["Low Detail Mode"]
+        if type(current) ~= "boolean" or current == on then return end
+        RE:FireServer("SetSetting", "Low Detail Mode", on)
+    end)
+end
+local function setLowGraphics(on)
+    if lowGraphicsConnection then lowGraphicsConnection:Disconnect(); lowGraphicsConnection = nil end
+    gameLowDetail(on)
+    if on then
+        fpsJMX()
+        lowGraphicsConnection = runtime.Connect(workspace.DescendantAdded, function(v) pcall(jmxApply, v) end)
+    end
 end
 
 local function fullBright()
@@ -14425,9 +14482,21 @@ OtherTab:Button({
 -- ======================================
 OtherTab:Section({ Title = "Effects" })
 
+OtherTab:Toggle({
+    Title = "Low Graphics",
+    Desc = "Turns on the game's Low Detail Mode and the FPS boost, including parts that load later. Off stops new changes; rejoin to undo the rest",
+    Value = effectSettings.lowGraphics == true,
+    Callback = function(v)
+        effectSettings.lowGraphics = v == true
+        private.saveHubSettings()
+        setLowGraphics(v == true)
+    end,
+})
+if effectSettings.lowGraphics == true then task.defer(setLowGraphics, true) end
+
 OtherTab:Button({
     Title = "JMX FPS Boost (Aggressive)",
-    Desc = "Maximum FPS boost — removes shadows, meshes, particles",
+    Desc = "Maximum FPS boost — removes shadows, textures, particles",
     Callback = function()
         fpsJMX()
     end,
