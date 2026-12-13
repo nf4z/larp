@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 70 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 72 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 70 then
+if prior and prior.Starting and prior.Revision == 72 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 71, ScriptVersion = "v160", State = private}
+local runtime = {Starting = true, Revision = 72, ScriptVersion = "v161", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -607,6 +607,162 @@ local function loadHubSettings()
     getgenv().HubSettings = decoded and type(settings) == "table" and settings or {}
 end
 loadHubSettings()
+
+-- // getgenv().bgsiSettings config \\ --
+-- Optional executor-side config set before the loadstring. Recognised keys override the
+-- saved qtrzip_settings.json values for this run (before any tab or worker reads them);
+-- keys this script has no feature for are ignored. Changing a toggle in the UI still saves.
+local function applyBgsiSettings()
+    local cfg = rawget(actualGlobals, "bgsiSettings")
+    if type(cfg) ~= "table" then return end
+    local hub = getgenv().HubSettings
+    local function section(name)
+        if type(hub[name]) ~= "table" then hub[name] = {} end
+        return hub[name]
+    end
+    local function sub(t, name) return type(t) == "table" and type(t[name]) == "table" and t[name] or {} end
+    local function set(sec, key, value) if value ~= nil then section(sec)[key] = value end end
+    local function bool(value) if type(value) == "boolean" then return value end end
+    local function str(value) if type(value) == "string" and value ~= "" then return value end end
+    local function num(value) if type(value) == "number" then return value end end
+    local function has(list, value)
+        if type(list) ~= "table" then return false end
+        for _, v in ipairs(list) do if v == value then return true end end
+        return false
+    end
+    local function enchantId(name) return (tostring(name):lower():gsub("%s+", "-")) end
+
+    local hatching = sub(cfg, "HATCHING_SETTINGS")
+    local webhook = sub(hatching, "WEBHOOK_SETTINGS")
+    local rift = sub(hatching, "RIFT_SETTINGS")
+    local quest = sub(cfg, "QUEST_SETTINGS")
+    local guild = sub(cfg, "GUILD_SETTINGS")
+    local potions = sub(cfg, "POTION_SETTINGS")
+    local pets = sub(cfg, "PET_SETTINGS")
+    local rebirth = sub(cfg, "REBIRTH_MACHINE_SETTINGS")
+    local minigame = sub(cfg, "MINIGAME_SETTINGS")
+    local enchant = sub(cfg, "ENCHANT_SETTINGS")
+    local misc = sub(cfg, "MISC_SETTINGS")
+    local christmas = sub(cfg, "CHRISTMAS_2026_EVENT_SETTINGS")
+    local debug = sub(cfg, "DEBUG")
+
+    set("updates", "enabled", bool(cfg.AUTO_UPDATE))
+
+    -- Hatching
+    set("eggs", "autoHatch", bool(hatching.OPEN_EGGS))
+    set("eggs", "selectedEgg", str(hatching.EGG))
+    set("eggs", "hideAnim", bool(debug.DISABLE_HATCH_ANIM))
+    local bounty = str(hatching.AUTO_EGG_HUNTING)
+    if hatching.AUTO_EGG_HUNTING ~= nil then set("eggs", "autoBounty", bounty ~= nil and bounty:lower() == "bounty") end
+    local riftBounty = str(rift.AUTO_RIFT_EGG_HUNTING)
+    if rift.AUTO_RIFT_EGG_HUNTING ~= nil then set("eggs", "autoRiftBounty", riftBounty ~= nil and riftBounty:lower() == "bounty") end
+    set("webhook", "autoRejoin", bool(hatching.REJOIN_IF_NO_HATCHING))
+
+    -- Webhook
+    set("webhook", "hatchURL", str(webhook.WEBHOOK))
+    set("webhook", "userId", str(webhook.DISCORD_ID))
+    if type(webhook.ODDS) == "string" or type(webhook.ODDS) == "number" then set("webhook", "oddsThreshold", tostring(webhook.ODDS)) end
+    set("webhook", "hideUsername", bool(webhook.HIDE_USERNAME))
+
+    -- Rifts / chests
+    if rift.LOOK_FOR_RIFTS == false then set("rift", "autoEggRift", false) end
+    if type(misc.AUTO_CHEST_RIFT) == "boolean" then
+        local chests = {["golden-chest"] = "autoGoldenChest", ["royal-chest"] = "autoRoyalChest",
+            ["super-chest"] = "autoSuperChest", ["dice-rift"] = "autoDiceChest"}
+        for id, key in pairs(chests) do
+            set("rift", key, misc.AUTO_CHEST_RIFT and has(misc.RIFT_CHESTS_TO_FIND, id))
+        end
+    end
+
+    -- Quests
+    set("quest", "autoSeason", bool(quest.DO_SEASON_PASS_DAILY) or bool(quest.DO_SEASON_PASS_HOURLY))
+    set("quest", "autoClaimSeason", bool(quest.CLAIM_SEASON_PASS))
+    set("quest", "autoGlobal", bool(quest.DO_GLOBALINCENTIVE_HOURLY))
+    set("quest", "autoClaimIncentive", bool(misc.CLAIM_GLOBALINCENTIVE))
+    set("auto", "autoFishing", bool(quest.DO_SAILOR_QUEST))
+
+    -- Guild
+    set("guild", "autoQuests", bool(guild.DO_GUILD_QUEST))
+
+    -- Potions: the hub runs one normal and one special potion at a time, so the first listed of each is used.
+    if type(potions.POTIONS_TO_USE) == "table" then
+        local usePotions = potions.USE_POTIONS ~= false
+        local normal, special
+        for _, name in ipairs(potions.POTIONS_TO_USE) do
+            if not normal and has({"Lucky", "Speed", "Mythic", "Coins", "Tickets"}, name) then normal = name end
+            if not special and type(name) == "string" and name:find("Elixir", 1, true) then special = name end
+        end
+        if normal then
+            local saved = section("potions").normalSelected
+            local level = type(saved) == "string" and saved:match("^" .. normal .. " (%d+)$") or "1"
+            set("potions", "normalSelected", normal .. " " .. level)
+        end
+        if special then set("potions", "specialSelected", special) end
+        set("potions", "normalRunning", usePotions and normal ~= nil)
+        set("potions", "specialRunning", usePotions and special ~= nil)
+    elseif potions.USE_POTIONS == false then
+        set("potions", "normalRunning", false)
+        set("potions", "specialRunning", false)
+    end
+    set("potions", "eventRunning", bool(potions.USE_EVENT_ELIXIRS))
+    set("shrine", "autoBubble", bool(potions.CLAIM_BLESSING))
+
+    -- Pets
+    if type(pets.AUTO_DELETE) == "boolean" then set("pets", "autoDeleteRarity", pets.AUTO_DELETE) end
+
+    -- Rebirth machine
+    set("rebirthCombo", "auto", bool(rebirth.USE_REBIRTH_MACHINE))
+    if type(rebirth.SECRETS_TO_FUSE) == "table" and #rebirth.SECRETS_TO_FUSE > 0 then
+        set("rebirthCombo", "pets", rebirth.SECRETS_TO_FUSE)
+    end
+    if type(rebirth.FUSE_RARITY) == "table" and type(rebirth.FUSE_RARITY[1]) == "string" then
+        set("rebirthCombo", "variant", rebirth.FUSE_RARITY[1])
+    end
+
+    -- Minigames / dice
+    set("diceboard", "autoDice", bool(minigame.FOCUS_DICE))
+    if minigame.INFINITY_ELIXIR == true then set("diceboard", "targetTile", "Infinity-Elixir") end
+
+    -- Enchants: the Prio enchant (or first listed) fills slot 1, the next fills slot 2.
+    set("enchant", "autoEnchant", bool(enchant.ENCHANT_PETS))
+    if type(enchant.SECRET_PET_ENCHANTMENTS) == "table" then
+        local names = {}
+        for name, opts in pairs(enchant.SECRET_PET_ENCHANTMENTS) do
+            if type(opts) == "table" and opts.Prio then table.insert(names, 1, name) else table.insert(names, name) end
+        end
+        if names[1] then set("enchant", "slot1", enchantId(names[1])) end
+        if names[2] then set("enchant", "slot2", enchantId(names[2])) end
+    end
+
+    -- Misc
+    set("auto", "autoPickup", bool(misc.PICKUP_ITEMS_WHILE_HATCHING))
+    set("auto", "autoPlaytime", bool(misc.CLAIM_PLAYTIME))
+    set("auto", "autoXLIndex", bool(misc.CLAIM_XL_INDEX_REWARDS))
+    set("auto", "autoMastery", bool(misc.AUTO_MASTERY))
+    set("auto", "autoBubble", bool(misc.BLOW_BUBBLES))
+    set("auto", "autoSell", bool(misc.BLOW_BUBBLES))
+    set("auto", "autoFragment", bool(misc.USE_SHARD_FRAGMENTS))
+    set("auto", "presentRain", bool(misc.GIFT_RAIN))
+    set("shrine", "autoPermShrine", bool(misc.USE_PERM_SHRINE))
+    set("shrine", "permEgg", str(misc.PERM_SHRINE_EGG))
+    set("shrine", "permReroll", bool(misc.REROLL_PERM_SHRINE))
+    if type(misc.REROLL_PERM_SHRINE_BUFF) == "table" and type(misc.REROLL_PERM_SHRINE_BUFF[1]) == "string" then
+        set("shrine", "permTargetBuff", misc.REROLL_PERM_SHRINE_BUFF[1])
+    end
+    if type(misc.AUTO_FISH) == "boolean" then set("fishing", "auto", misc.AUTO_FISH) end
+    set("fishing", "autoSellWhenFull", bool(misc.AUTO_SELL_FISH))
+
+    -- Christmas event
+    set("christmas", "autoBuy", bool(christmas.BUY_CHRISTMAS_GIFTSHOP))
+    set("christmas", "pass", bool(christmas.CLAIM_EVENT_REWARDS))
+    set("christmas", "chest", bool(christmas.CLAIM_PEPPERMINT_CHEST))
+    set("christmas", "upgrades", bool(christmas.AUTO_CHRISTMAS_UPGRADES))
+    set("christmas", "gifts", bool(christmas.GRIND_HOUSES))
+
+    print("[@qtrzip] Applied getgenv().bgsiSettings")
+end
+local okBgsi, bgsiError = pcall(applyBgsiSettings)
+if not okBgsi then warn("[@qtrzip] bgsiSettings ignored: " .. tostring(bgsiError)) end
 
 -- // Intro skip \\ --
 do
@@ -13188,6 +13344,74 @@ runtime.BestEverHatch = runtime.BestEverHatch or (function()
         return cached
     end
 end)()
+
+-- // ZeroFarm TrackStats (zp.*) \\ --
+-- Only runs where the ZeroFarm executor exposes zp. Reports hatch rate, eggs opened and
+-- hatched Secret / Infinity / Celestial / Void counts (from the profile index), plus status.
+task.spawn(function()
+    local zpApi = (type(zp) == "table" and zp) or rawget(actualGlobals, "zp")
+    if type(zpApi) ~= "table" or type(zpApi.stats) ~= "function" then return end
+    local storage = game:GetService("ReplicatedStorage")
+    local okProfile, Profile = pcall(require, storage.Client.Framework.Services.LocalData)
+    local okPets, Pets = pcall(require, storage.Shared.Data.Pets)
+    if not okProfile then return end
+    local RARE = {"Secret", "Infinity", "Celestial", "Void"}
+    local rarityCache = {}
+    local function rarityOf(key)
+        local cached = rarityCache[key]
+        if cached ~= nil then return cached end
+        local rest = key
+        if okPets and type(Pets) == "table" then
+            for _, flag in ipairs({"Super", "XL", "Shiny", "Mythic"}) do
+                if type(Pets[rest]) ~= "table" and rest:sub(1, #flag + 1) == flag .. " " then rest = rest:sub(#flag + 2) end
+            end
+        end
+        local info = okPets and type(Pets) == "table" and Pets[rest]
+        local rarity = false
+        if type(info) == "table" then
+            rarity = info.Void and "Void" or info.Infinity and "Infinity" or info.Celestial and "Celestial"
+                or (info.Rarity == "Secret" and "Secret") or false
+        end
+        rarityCache[key] = rarity
+        return rarity
+    end
+    local samples = {}
+    local function hatchRate(count)
+        local now = os.clock()
+        table.insert(samples, {now, count})
+        while #samples > 2 and now - samples[1][1] > 60 do table.remove(samples, 1) end
+        local first, last = samples[1], samples[#samples]
+        if last[1] - first[1] < 5 then return 0 end
+        return math.max(0, math.floor((last[2] - first[2]) / (last[1] - first[1]) * 60 + 0.5))
+    end
+    local function report()
+        local okData, data = pcall(function() return Profile:Get() end)
+        if not okData or type(data) ~= "table" then return end
+        local hatches = type(data.Stats) == "table" and tonumber(data.Stats.Hatches) or 0
+        local counts = {Secret = 0, Infinity = 0, Celestial = 0, Void = 0}
+        local seen = 0
+        for key, count in pairs(type(data.Discovered) == "table" and data.Discovered or {}) do
+            if type(key) == "string" then
+                local rarity = rarityOf(key)
+                if rarity then counts[rarity] += tonumber(count) or 0 end
+            end
+            seen += 1
+            if seen % 500 == 0 then task.wait() end -- stay under the per-slice CPU limit
+        end
+        local stats = {["Hatch Rate"] = hatchRate(hatches), ["Eggs Opened"] = hatches}
+        local total = 0
+        for _, rarity in ipairs(RARE) do stats[rarity] = counts[rarity]; total += counts[rarity] end
+        stats["Rare Pets"] = total
+        pcall(zpApi.stats, stats)
+        local status = getgenv().ActivityStatus and getgenv().ActivityStatus.current
+        if type(zpApi.status) == "function" and type(status) == "string" and status ~= "" then pcall(zpApi.status, status) end
+    end
+    task.wait(5)
+    while runtime.Active and actualGlobals._BGSI_TestHub == runtime do
+        pcall(report)
+        task.wait(10)
+    end
+end)
 
 local function checkForBestHatch()
     local best = runtime.BestEverHatch()
