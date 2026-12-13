@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 83 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 84 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 83 then
+if prior and prior.Starting and prior.Revision == 84 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 83, ScriptVersion = "v172", State = private}
+local runtime = {Starting = true, Revision = 84, ScriptVersion = "v173", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -3380,17 +3380,17 @@ local function getCurrentActivityLabel()
 end
 
 -- // Active Users board \\ --
--- One shared Discord message lists every running account. The old version had one account
--- per machine rewrite the whole message with only that machine's accounts (the last writer
--- won), and accounts without executor files (ZeroFarm tabs) never reported at all.
--- Now every account edits only its own line: read the message, drop lines older than
--- ACTIVE_STALE_AFTER, replace its own line, write it back. Accounts are grouped by owner:
--- the hatch-webhook Discord ID (the same on all of someone's alts, on any machine), else this
--- machine's shared session file, else the account alone. The group code is a hash, never the ID.
-local ACTIVE_REFRESH = 120
-local ACTIVE_STALE_AFTER = 360
-local ACTIVE_LINE = "^(.-) %(@([%w_]+)%) — (.-) · <t:(%d+):R>$"
-local ACTIVE_HEADER = "^%*%*%[([%w]+)%]%*%*"
+-- One shared Discord message lists every running account, grouped by session (machine).
+-- Every account edits only its own line: read the message, drop lines older than
+-- ACTIVE_STALE_AFTER, replace its own line, write it back, then re-check that it stuck.
+-- Each line's last-update time is stored invisibly as zero-width characters at its end, so
+-- the board shows only names. Session = hash of the executor's hardware ID (every account on
+-- one PC), else this machine's shared session file, else the account alone.
+local ACTIVE_REFRESH = 60
+local ACTIVE_STALE_AFTER = 180
+local ACTIVE_HEADER = "^### Session `?([%w]+)`?"
+local ACTIVE_ZW = {0x200B, 0x200C, 0x200D, 0x2060} -- base-4 digits, all invisible in Discord
+local ACTIVE_ZW_DIGIT = {[0x200B] = 0, [0x200C] = 1, [0x200D] = 2, [0x2060] = 3}
 local activeBoardUrl = discordWebhookUrl(SESSION_WEBHOOK .. "/messages/" .. ACTIVE_USERS_MESSAGE_ID, false)
 
 local function shortCode(text)
@@ -3405,26 +3405,50 @@ local function shortCode(text)
     return out
 end
 
-local machineCode, machineChecked = nil, false
-local function ownerCode()
-    local hub = getgenv().HubSettings
-    local discordId = type(hub) == "table" and type(hub.webhook) == "table" and tostring(hub.webhook.userId or "") or ""
-    discordId = discordId:match("^%s*(%d+)%s*$")
-    if discordId then return shortCode("discord:" .. discordId) end
-    if not machineChecked then
-        machineChecked = true
-        local ok, code = pcall(getOrCreateLocalSessionId)
-        machineCode = ok and code or nil
+local sessionCode
+local function activeSessionCode()
+    if sessionCode then return sessionCode end
+    local hwid
+    for _, fn in ipairs({gethwid or false, get_hwid or false, gethardwareid or false}) do
+        if type(fn) == "function" then
+            local ok, value = pcall(fn)
+            if ok and type(value) == "string" and #value >= 8 then hwid = value; break end
+        end
     end
-    return machineCode or shortCode("roblox:" .. tostring(player.UserId))
+    if hwid then
+        sessionCode = shortCode("hwid:" .. hwid)
+    else
+        local ok, code = pcall(getOrCreateLocalSessionId)
+        sessionCode = ok and code or shortCode("roblox:" .. tostring(player.UserId))
+    end
+    return sessionCode
 end
 
-local function cleanText(value, limit)
-    local text = tostring(value or ""):gsub("[%c]", " "):gsub(" · <t:", " "):gsub("%s+", " ")
-    text = text:match("^%s*(.-)%s*$")
-    if #text > limit then text = text:sub(1, limit - 1) .. "…" end
-    return text ~= "" and text or "Idle"
+local function hideStamp(stamp)
+    local out = {}
+    for i = 15, 0, -1 do
+        local digit = math.floor(stamp / 4 ^ i) % 4
+        out[#out + 1] = utf8.char(ACTIVE_ZW[digit + 1])
+    end
+    return table.concat(out)
 end
+
+-- Splits a board line into its visible text and hidden timestamp.
+local function readStamp(line)
+    local visible, stamp, digits = {}, 0, 0
+    local ok = pcall(function()
+        for _, code in utf8.codes(line) do
+            local digit = ACTIVE_ZW_DIGIT[code]
+            if digit then stamp = stamp * 4 + digit; digits = digits + 1
+            else visible[#visible + 1] = utf8.char(code) end
+        end
+    end)
+    if not ok then return line, nil end
+    return table.concat(visible), digits == 16 and stamp or nil
+end
+
+local function escapeName(text) return (tostring(text):gsub("[%c]", ""):gsub("[_*~`|\\]", "\\%0")) end
+local function unescapeName(text) return (text:gsub("\\(.)", "%1")) end
 
 -- Returns status, body. A 429 waits out Discord's retry_after first.
 local function activeBoardRequest(method, payload)
@@ -3466,42 +3490,76 @@ end
 local function parseActiveBoard(text)
     local entries, group = {}, nil
     for line in (text or ""):gmatch("[^\n]+") do
-        local code = line:match(ACTIVE_HEADER)
+        local visible, stamp = readStamp(line)
+        local code = visible:match(ACTIVE_HEADER)
         if code then
             group = code
-        elseif group then
-            local display, username, activity, stamp = line:match(ACTIVE_LINE)
+        elseif group and stamp then
+            local display, username = visible:match("^%*%*(.-)%*%* %(@(.-)%)%s*$")
             if username then
-                table.insert(entries, {group = group, display = display, username = username,
-                    activity = activity, at = tonumber(stamp) or 0})
+                table.insert(entries, {group = group, display = unescapeName(display),
+                    username = unescapeName(username), at = stamp})
             end
         end
     end
     return entries
 end
 
+-- Returns the board as text blocks: header, one per session, footer.
 local function renderActiveBoard(entries)
     local groups, codes = {}, {}
     for _, entry in ipairs(entries) do
         if not groups[entry.group] then groups[entry.group] = {}; table.insert(codes, entry.group) end
         table.insert(groups[entry.group], entry)
     end
-    table.sort(codes)
-    local lines = {"# Active Users", ""}
+    table.sort(codes, function(a, b)
+        if #groups[a] ~= #groups[b] then return #groups[a] > #groups[b] end
+        return a < b
+    end)
+    local blocks = {"# Active Users\n**" .. #entries .. "** accounts across **" .. #codes .. "** sessions"
+        .. (#entries == 0 and "\n_Waiting for active accounts…_" or "")}
     for _, code in ipairs(codes) do
         local list = groups[code]
         table.sort(list, function(a, b) return a.username:lower() < b.username:lower() end)
-        table.insert(lines, "**[" .. code .. "]** · " .. #list .. (#list == 1 and " account" or " accounts"))
+        local lines = {"### Session `" .. code .. "`"}
         for _, entry in ipairs(list) do
-            table.insert(lines, entry.display .. " (@" .. entry.username .. ") — " .. entry.activity
-                .. " · <t:" .. tostring(entry.at) .. ":R>")
+            table.insert(lines, "**" .. escapeName(entry.display) .. "** (@" .. escapeName(entry.username) .. ")"
+                .. hideStamp(entry.at))
         end
-        table.insert(lines, "")
+        table.insert(blocks, table.concat(lines, "\n"))
     end
-    if #entries == 0 then table.insert(lines, "_Waiting for active accounts…_"); table.insert(lines, "") end
-    table.insert(lines, "-# Automatically synced · " .. #entries .. " active account(s) in "
-        .. #codes .. " session(s) · lines older than " .. math.floor(ACTIVE_STALE_AFTER / 60) .. " min drop off")
-    return table.concat(lines, "\n")
+    table.insert(blocks, "-# Updates every minute · accounts drop off "
+        .. math.floor(ACTIVE_STALE_AFTER / 60) .. " min after their last update")
+    return blocks
+end
+
+local function boardLength(blocks)
+    local total = 0
+    for _, block in ipairs(blocks) do total = total + (utf8.len(block) or #block) end
+    return total
+end
+
+-- Text blocks split by Discord's divider components. A message holds at most 40 components,
+-- so sessions past the 17th share one block, separated by blank lines instead.
+local function boardComponents(blocks)
+    local MAX_SECTIONS = 17
+    local header, footer = blocks[1], blocks[#blocks]
+    local sessions = {}
+    for index = 2, #blocks - 1 do sessions[#sessions + 1] = blocks[index] end
+    if #sessions > MAX_SECTIONS then
+        local rest = {}
+        for index = MAX_SECTIONS, #sessions do rest[#rest + 1] = sessions[index] end
+        for index = #sessions, MAX_SECTIONS, -1 do sessions[index] = nil end
+        sessions[MAX_SECTIONS] = table.concat(rest, "\n\n")
+    end
+    local children = {{type = 10, content = header}}
+    for _, block in ipairs(sessions) do
+        table.insert(children, {type = 14, divider = true, spacing = 1})
+        table.insert(children, {type = 10, content = block})
+    end
+    table.insert(children, {type = 14, divider = true, spacing = 1})
+    table.insert(children, {type = 10, content = footer})
+    return {{type = 17, components = children}}
 end
 
 -- Rewrites the board with this account's line refreshed (or removed). Returns ok, status.
@@ -3516,52 +3574,62 @@ local function publishActiveLine(remove)
         if entry.username ~= me and now - entry.at <= ACTIVE_STALE_AFTER then table.insert(entries, entry) end
     end
     if not remove then
-        table.insert(entries, {group = ownerCode(), display = cleanText(player.DisplayName, 32), username = me,
-            activity = cleanText(getCurrentActivityLabel(), 60), at = now, self = true})
+        table.insert(entries, {group = activeSessionCode(), display = tostring(player.DisplayName),
+            username = me, at = now, self = true})
     end
-    local content = renderActiveBoard(entries)
-    while #content > 3900 do -- Discord's limit: drop the stalest other line first
+    local blocks = renderActiveBoard(entries)
+    while boardLength(blocks) > 3900 do -- Discord's limit: drop the stalest other line
         local oldest
         for index, entry in ipairs(entries) do
             if not entry.self and (not oldest or entry.at < entries[oldest].at) then oldest = index end
         end
         if not oldest then break end
         table.remove(entries, oldest)
-        content = renderActiveBoard(entries)
+        blocks = renderActiveBoard(entries)
     end
     local patched = activeBoardRequest("PATCH", {
         flags = 32768,
         allowed_mentions = {parse = {}},
-        components = {{type = 17, components = {{type = 10, content = content}}}},
+        components = boardComponents(blocks),
     })
     return patched ~= nil and patched >= 200 and patched < 300, patched
+end
+
+local function activeLineListed()
+    local status, body = activeBoardRequest("GET")
+    local text = status == 200 and activeBoardText(body)
+    if not text then return nil end
+    for _, entry in ipairs(parseActiveBoard(text)) do
+        if entry.username == player.Name then return true end
+    end
+    return false
 end
 
 local function startActiveUsersBoard()
     table.insert(runtime.Restore, function() task.spawn(publishActiveLine, true) end)
     task.spawn(function()
         task.wait(math.random(3, 15)) -- spread out accounts that launch together
-        local lastWrite, lastActivity = -math.huge, nil
+        local lastWrite = -math.huge
         while runtime.Active do
-            local activity = getCurrentActivityLabel()
-            local now = os.clock()
-            if now - lastWrite >= ACTIVE_REFRESH or (activity ~= lastActivity and now - lastWrite >= 45) then
+            if os.clock() - lastWrite >= ACTIVE_REFRESH then
                 local ok, status = publishActiveLine(false)
                 if ok then
-                    lastWrite, lastActivity = os.clock(), activity
-                    -- Another account writing at the same moment can drop this line; check once.
-                    task.wait(math.random(4, 9))
-                    local checkStatus, body = activeBoardRequest("GET")
-                    local text = checkStatus == 200 and activeBoardText(body)
-                    if text and not text:find("(@" .. player.Name .. ")", 1, true) then publishActiveLine(false) end
+                    lastWrite = os.clock()
+                    -- Another account writing at the same moment can drop this line: re-check
+                    -- up to 3 times and write it back if it is missing.
+                    for _ = 1, 3 do
+                        task.wait(math.random(3, 8))
+                        if activeLineListed() ~= false then break end
+                        publishActiveLine(false)
+                    end
                 elseif status == 401 or status == 403 or status == 404 then
                     warn("[BGSIScript] Active Users message was not found or is not editable by the configured webhook.")
                     task.wait(600)
                 else
-                    lastWrite = os.clock() - ACTIVE_REFRESH + 30 -- try again in 30 s
+                    lastWrite = os.clock() - ACTIVE_REFRESH + 20 -- try again in 20 s
                 end
             end
-            task.wait(5 + math.random())
+            task.wait(3 + math.random())
         end
     end)
 end
