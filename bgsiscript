@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 74 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 75 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 74 then
+if prior and prior.Starting and prior.Revision == 75 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 74, ScriptVersion = "v163", State = private}
+local runtime = {Starting = true, Revision = 75, ScriptVersion = "v164", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -905,7 +905,7 @@ end
 
 print("[@qtrzip] Loading native game UI...")
 
-local WindUI = (function()
+local nativeUIOk, WindUI = pcall(function()
 -- TestHub: a local UI adapter built from BGSI's own cloned visuals and item APIs.
 -- No native control is reparented or connected to the game's setting remotes.
 local Players = game:GetService("Players")
@@ -2182,7 +2182,45 @@ end
 function library:Notify(props) status(props.Content or props.Title or "") end
 return library
 
-end)()
+end)
+if not nativeUIOk then
+    -- ZeroFarm and other headless executors don't run the game's client GUI, so the native
+    -- Settings menu can't be cloned. Run every feature without a menu instead: controls keep
+    -- their Value (from saved settings / getgenv().bgsiSettings) and Set() still fires callbacks.
+    warn("[@qtrzip] Native UI unavailable (" .. tostring(WindUI) .. "); running headless from saved settings / bgsiSettings")
+    local function noop() end
+    local any
+    any = setmetatable({}, {__index = function() return any end, __call = function() return any end})
+    local function control(props)
+        props = type(props) == "table" and props or {}
+        local c = setmetatable({Value = props.Value, Values = props.Values, Locked = false}, {__index = function() return any end})
+        function c:Set(value, silent)
+            self.Value = value
+            if not silent and type(props.Callback) == "function" then task.spawn(props.Callback, value) end
+        end
+        c.SetValue = c.Set
+        c.Select = c.Set
+        function c:Refresh(values) self.Values = values end
+        return c
+    end
+    local tabMethods = {Toggle = control, Dropdown = control, Input = control, Slider = control, Keybind = control, Colorpicker = control}
+    local function newTab()
+        return setmetatable({}, {__index = function(_, key)
+            local make = tabMethods[key]
+            if make then return function(_, props) return make(props) end end
+            return function() return control() end
+        end})
+    end
+    local window = setmetatable({Headless = true}, {__index = function(_, key)
+        if key == "Tab" then return function() return newTab() end end
+        return function() return any end
+    end})
+    local fields = {ScreenGui = true, PickerGui = true, TopbarIcon = true, CompetitionPopup = true}
+    WindUI = setmetatable({Headless = true, Window = window}, {__index = function(_, key) if fields[key] then return nil end return noop end})
+    function WindUI:CreateWindow() return window end
+    function WindUI:ModuleFailed(message) warn("[Hub] " .. tostring(message)) end
+    function WindUI:Notify(props) print("[@qtrzip] " .. tostring(type(props) == "table" and (props.Content or props.Title) or props)) end
+end
 
 -- // Complete Window Base \\ --
 local Window = WindUI:CreateWindow({
