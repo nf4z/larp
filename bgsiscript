@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 82 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 83 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 82 then
+if prior and prior.Starting and prior.Revision == 83 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 82, ScriptVersion = "v171", State = private}
+local runtime = {Starting = true, Revision = 83, ScriptVersion = "v172", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -3272,10 +3272,6 @@ local SESSION_WEBHOOK = "https://discord.com/api/webhooks/1579306054498394172/Wy
 local ACTIVE_USERS_MESSAGE_ID = "1581456383151177961"
 local SESSION_FOLDER = "BGSIScriptSessions"
 local SESSION_ID_FILE = SESSION_FOLDER .. "/session_id.txt"
-local SESSION_LOCK_FILE = SESSION_FOLDER .. "/publisher_lock.json"
-local SESSION_RECORD_PREFIX = SESSION_FOLDER .. "/user_"
-local SESSION_HEARTBEAT_INTERVAL = 20
-local SESSION_STALE_AFTER = 90
 local sessionStartedAt = os.time()
 local localSessionId
 
@@ -3383,103 +3379,191 @@ local function getCurrentActivityLabel()
     return "Idle"
 end
 
-local function writeLocalSessionRecord()
-    local sessionId = getOrCreateLocalSessionId()
-    if not sessionId or type(writefile) ~= "function" then return false end
-    local record = {
-        sessionId = sessionId,
-        userId = tostring(player.UserId),
-        displayName = tostring(player.DisplayName),
-        username = tostring(player.Name),
-        activity = getCurrentActivityLabel(),
-        updatedAt = os.time(),
-        placeId = tostring(game.PlaceId),
-        version = tostring(runtime.ScriptVersion) .. " / Revision " .. tostring(runtime.Revision),
-    }
-    local ok, err = pcall(function()
-        writefile(SESSION_RECORD_PREFIX .. tostring(player.UserId) .. ".json", HttpService:JSONEncode(record))
-    end)
-    if not ok then warn("[BGSIScript] Could not save local session record: " .. tostring(err)) end
-    return ok
+-- // Active Users board \\ --
+-- One shared Discord message lists every running account. The old version had one account
+-- per machine rewrite the whole message with only that machine's accounts (the last writer
+-- won), and accounts without executor files (ZeroFarm tabs) never reported at all.
+-- Now every account edits only its own line: read the message, drop lines older than
+-- ACTIVE_STALE_AFTER, replace its own line, write it back. Accounts are grouped by owner:
+-- the hatch-webhook Discord ID (the same on all of someone's alts, on any machine), else this
+-- machine's shared session file, else the account alone. The group code is a hash, never the ID.
+local ACTIVE_REFRESH = 120
+local ACTIVE_STALE_AFTER = 360
+local ACTIVE_LINE = "^(.-) %(@([%w_]+)%) — (.-) · <t:(%d+):R>$"
+local ACTIVE_HEADER = "^%*%*%[([%w]+)%]%*%*"
+local activeBoardUrl = discordWebhookUrl(SESSION_WEBHOOK .. "/messages/" .. ACTIVE_USERS_MESSAGE_ID, false)
+
+local function shortCode(text)
+    local hash = 5381
+    for i = 1, #text do hash = (hash * 33 + string.byte(text, i)) % 4294967296 end
+    local alphabet, out = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789", ""
+    for _ = 1, 5 do
+        local index = hash % 32
+        out = out .. alphabet:sub(index + 1, index + 1)
+        hash = (hash - index) / 32
+    end
+    return out
 end
 
-local function readLocalSessionRecords()
-    local records = {}
-    if type(listfiles) ~= "function" or type(readfile) ~= "function" then
-        return records
+local machineCode, machineChecked = nil, false
+local function ownerCode()
+    local hub = getgenv().HubSettings
+    local discordId = type(hub) == "table" and type(hub.webhook) == "table" and tostring(hub.webhook.userId or "") or ""
+    discordId = discordId:match("^%s*(%d+)%s*$")
+    if discordId then return shortCode("discord:" .. discordId) end
+    if not machineChecked then
+        machineChecked = true
+        local ok, code = pcall(getOrCreateLocalSessionId)
+        machineCode = ok and code or nil
     end
-    local ok, files = pcall(function() return listfiles(SESSION_FOLDER) end)
-    if not ok or type(files) ~= "table" then return records end
-    local now = os.time()
-    for _, path in ipairs(files) do
-        if type(path) == "string" and path:lower():match("%.json$") then
-            pcall(function()
-                local data = HttpService:JSONDecode(readfile(path))
-                if type(data) == "table"
-                    and data.sessionId == localSessionId
-                    and now - (tonumber(data.updatedAt) or 0) <= SESSION_STALE_AFTER
-                    and tostring(data.placeId or "") == tostring(game.PlaceId) then
-                    table.insert(records, data)
-                end
-            end)
+    return machineCode or shortCode("roblox:" .. tostring(player.UserId))
+end
+
+local function cleanText(value, limit)
+    local text = tostring(value or ""):gsub("[%c]", " "):gsub(" · <t:", " "):gsub("%s+", " ")
+    text = text:match("^%s*(.-)%s*$")
+    if #text > limit then text = text:sub(1, limit - 1) .. "…" end
+    return text ~= "" and text or "Idle"
+end
+
+-- Returns status, body. A 429 waits out Discord's retry_after first.
+local function activeBoardRequest(method, payload)
+    local ok, response = pcall(request, {
+        Url = activeBoardUrl,
+        Method = method,
+        Headers = {["Content-Type"] = "application/json"},
+        Body = payload and HttpService:JSONEncode(payload) or nil,
+    })
+    if not ok or type(response) ~= "table" then return nil end
+    local status = tonumber(response.StatusCode or response.Status or response.status_code)
+    local body = response.Body or response.body
+    if status == 429 then
+        local decoded, info = pcall(HttpService.JSONDecode, HttpService, body or "")
+        local retry = decoded and type(info) == "table" and tonumber(info.retry_after) or 5
+        task.wait(math.clamp(retry, 1, 60) + math.random())
+    end
+    return status, body
+end
+
+local function activeBoardText(body)
+    local ok, data = pcall(HttpService.JSONDecode, HttpService, body or "")
+    if not ok or type(data) ~= "table" then return nil end
+    local parts = {}
+    local function walk(list)
+        if type(list) ~= "table" then return end
+        for _, component in ipairs(list) do
+            if type(component) == "table" then
+                if component.type == 10 and type(component.content) == "string" then table.insert(parts, component.content) end
+                walk(component.components)
+            end
         end
     end
-    table.sort(records, function(a, b)
-        return tostring(a.userId) < tostring(b.userId)
-    end)
-    return records
+    walk(data.components)
+    if #parts == 0 and type(data.content) == "string" then parts[1] = data.content end
+    return table.concat(parts, "\n")
 end
 
-local function isActiveUsersPublisher()
-    if type(readfile) ~= "function" or type(writefile) ~= "function" then return false end
-    local now = os.time()
-    local userId = tostring(player.UserId)
-    local current
-    pcall(function()
-        if type(isfile) ~= "function" or isfile(SESSION_LOCK_FILE) then
-            current = HttpService:JSONDecode(readfile(SESSION_LOCK_FILE))
+local function parseActiveBoard(text)
+    local entries, group = {}, nil
+    for line in (text or ""):gmatch("[^\n]+") do
+        local code = line:match(ACTIVE_HEADER)
+        if code then
+            group = code
+        elseif group then
+            local display, username, activity, stamp = line:match(ACTIVE_LINE)
+            if username then
+                table.insert(entries, {group = group, display = display, username = username,
+                    activity = activity, at = tonumber(stamp) or 0})
+            end
         end
-    end)
-
-    if type(current) == "table"
-        and tostring(current.userId or "") ~= userId
-        and now - (tonumber(current.updatedAt) or 0) < 50 then
-        return false
     end
-
-    pcall(function()
-        writefile(SESSION_LOCK_FILE, HttpService:JSONEncode({
-            userId = userId,
-            updatedAt = now,
-        }))
-    end)
-
-    local confirmed
-    pcall(function() confirmed = HttpService:JSONDecode(readfile(SESSION_LOCK_FILE)) end)
-    return type(confirmed) == "table"
-        and tostring(confirmed.userId or "") == userId
-        and now - (tonumber(confirmed.updatedAt) or 0) <= 5
+    return entries
 end
 
-local function buildActiveUsersPayload()
-    local records = readLocalSessionRecords()
+local function renderActiveBoard(entries)
+    local groups, codes = {}, {}
+    for _, entry in ipairs(entries) do
+        if not groups[entry.group] then groups[entry.group] = {}; table.insert(codes, entry.group) end
+        table.insert(groups[entry.group], entry)
+    end
+    table.sort(codes)
     local lines = {"# Active Users", ""}
-    if #records == 0 then
-        table.insert(lines, "_Waiting for active accounts…_")
-    else
-        table.insert(lines, "**[" .. tostring(localSessionId or "-----") .. "]**")
-        for _, record in ipairs(records) do
-            local displayName = tostring(record.displayName or record.username or "Unknown")
-            local username = tostring(record.username or "unknown")
-            local activity = tostring(record.activity or "Idle")
-            table.insert(lines, displayName .. " (@" .. username .. ") — " .. activity)
+    for _, code in ipairs(codes) do
+        local list = groups[code]
+        table.sort(list, function(a, b) return a.username:lower() < b.username:lower() end)
+        table.insert(lines, "**[" .. code .. "]** · " .. #list .. (#list == 1 and " account" or " accounts"))
+        for _, entry in ipairs(list) do
+            table.insert(lines, entry.display .. " (@" .. entry.username .. ") — " .. entry.activity
+                .. " · <t:" .. tostring(entry.at) .. ":R>")
         end
+        table.insert(lines, "")
     end
-    table.insert(lines, "")
-    table.insert(lines, "-# Automatically synced · " .. tostring(#records) .. " active account(s)")
-    local content = table.concat(lines, "\n")
-    if #content > 3900 then content = content:sub(1, 3850) .. "\n…and more active accounts." end
-    return {flags = 32768, components = {{type = 17, components = {{type = 10, content = content}}}}}
+    if #entries == 0 then table.insert(lines, "_Waiting for active accounts…_"); table.insert(lines, "") end
+    table.insert(lines, "-# Automatically synced · " .. #entries .. " active account(s) in "
+        .. #codes .. " session(s) · lines older than " .. math.floor(ACTIVE_STALE_AFTER / 60) .. " min drop off")
+    return table.concat(lines, "\n")
+end
+
+-- Rewrites the board with this account's line refreshed (or removed). Returns ok, status.
+local function publishActiveLine(remove)
+    local status, body = activeBoardRequest("GET")
+    if status ~= 200 then return false, status end
+    local text = activeBoardText(body)
+    if not text then return false, status end
+    local now, me = os.time(), player.Name
+    local entries = {}
+    for _, entry in ipairs(parseActiveBoard(text)) do
+        if entry.username ~= me and now - entry.at <= ACTIVE_STALE_AFTER then table.insert(entries, entry) end
+    end
+    if not remove then
+        table.insert(entries, {group = ownerCode(), display = cleanText(player.DisplayName, 32), username = me,
+            activity = cleanText(getCurrentActivityLabel(), 60), at = now, self = true})
+    end
+    local content = renderActiveBoard(entries)
+    while #content > 3900 do -- Discord's limit: drop the stalest other line first
+        local oldest
+        for index, entry in ipairs(entries) do
+            if not entry.self and (not oldest or entry.at < entries[oldest].at) then oldest = index end
+        end
+        if not oldest then break end
+        table.remove(entries, oldest)
+        content = renderActiveBoard(entries)
+    end
+    local patched = activeBoardRequest("PATCH", {
+        flags = 32768,
+        allowed_mentions = {parse = {}},
+        components = {{type = 17, components = {{type = 10, content = content}}}},
+    })
+    return patched ~= nil and patched >= 200 and patched < 300, patched
+end
+
+local function startActiveUsersBoard()
+    table.insert(runtime.Restore, function() task.spawn(publishActiveLine, true) end)
+    task.spawn(function()
+        task.wait(math.random(3, 15)) -- spread out accounts that launch together
+        local lastWrite, lastActivity = -math.huge, nil
+        while runtime.Active do
+            local activity = getCurrentActivityLabel()
+            local now = os.clock()
+            if now - lastWrite >= ACTIVE_REFRESH or (activity ~= lastActivity and now - lastWrite >= 45) then
+                local ok, status = publishActiveLine(false)
+                if ok then
+                    lastWrite, lastActivity = os.clock(), activity
+                    -- Another account writing at the same moment can drop this line; check once.
+                    task.wait(math.random(4, 9))
+                    local checkStatus, body = activeBoardRequest("GET")
+                    local text = checkStatus == 200 and activeBoardText(body)
+                    if text and not text:find("(@" .. player.Name .. ")", 1, true) then publishActiveLine(false) end
+                elseif status == 401 or status == 403 or status == 404 then
+                    warn("[BGSIScript] Active Users message was not found or is not editable by the configured webhook.")
+                    task.wait(600)
+                else
+                    lastWrite = os.clock() - ACTIVE_REFRESH + 30 -- try again in 30 s
+                end
+            end
+            task.wait(5 + math.random())
+        end
+    end)
 end
 
 task.spawn(function()
@@ -3503,27 +3587,7 @@ task.spawn(function()
         warn("[BGSIScript] Launch log could not be delivered after 3 attempts.")
     end
 
-    local sessionId = getOrCreateLocalSessionId()
-    if not sessionId then return end
-    writeLocalSessionRecord()
-    local targetUrl = discordWebhookUrl(SESSION_WEBHOOK .. "/messages/" .. ACTIVE_USERS_MESSAGE_ID, false)
-    local lastPayload = ""
-    while true do
-        task.wait(SESSION_HEARTBEAT_INTERVAL)
-        writeLocalSessionRecord()
-        if isActiveUsersPublisher() then
-            local payload = buildActiveUsersPayload()
-            local encoded = HttpService:JSONEncode(payload)
-            if encoded ~= lastPayload then
-                local updated, updateStatus = sendStartupDiscord(targetUrl, "PATCH", payload)
-                if updated then
-                    lastPayload = encoded
-                elseif updateStatus == 404 then
-                    warn("[BGSIScript] Active Users message was not found or is not editable by the configured webhook.")
-                end
-            end
-        end
-    end
+    startActiveUsersBoard()
 end)
 
 -- Active-session reporting uses the dedicated Discord session webhook above; no external relay is required.
