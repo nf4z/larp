@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "modules": {
+    "activeUsers": {
+      "version": 1,
+      "path": "hot/activeUsers/v1.lua",
+      "minRevision": 86
+    }
+  }
+}

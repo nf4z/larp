@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 85 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 86 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 85 then
+if prior and prior.Starting and prior.Revision == 86 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 85, ScriptVersion = "v174", State = private}
+local runtime = {Starting = true, Revision = 86, ScriptVersion = "v175", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -349,7 +349,10 @@ return function(ctx)
             show(value and "Auto update enabled. Checking for a release..." or "Auto update disabled.")
             if value then task.spawn(function() updater:Check(false) end) end
         end})
-    tab:Button({Title="Check For Updates",Desc="Checks now, even when automatic updates are off.",Callback=function() updater:Check(true) end})
+    tab:Button({Title="Check For Updates",Desc="Checks now, even when automatic updates are off.",Callback=function()
+        if ctx.CheckLive then task.spawn(ctx.CheckLive) end
+        updater:Check(true)
+    end})
     task.spawn(function()
         task.wait(10)
         while ctx.Active() do
@@ -361,11 +364,13 @@ return function(ctx)
 end
 
     end)()
-    local prefix="https://raw.githubusercontent.com/nf4z/larp/main/"
+    -- refs/heads/main: the plain /main/ raw URL can serve an old copy for many minutes.
+    local prefix="https://raw.githubusercontent.com/nf4z/larp/refs/heads/main/"
     runtime.Updater=install({Tab=tab,Settings=private.HubSettings.updates,Version=runtime.ScriptVersion,Revision=runtime.Revision,
         CurrentPath="releases/bgsiscript/"..runtime.ScriptVersion.."-r"..runtime.Revision..".lua",
         Active=function() return runtime.Active and actualGlobals._BGSI_TestHub==runtime and not runtime.UpdateQueued end,
         Save=private.saveHubSettings,Compile=private.CompileSharedLibrary,
+        CheckLive=function() if private.Hot then private.Hot.Check() end end,
         Busy=function() return runtime.HasPendingWebhooks and runtime.HasPendingWebhooks() end,
         Manifest=function()
             local response=game:HttpGet(prefix.."bgsiscript-version.json?check="..os.time(),true)
@@ -427,6 +432,12 @@ end
             return true
         end,
     })
+    -- Live modules update in the background; show what is running.
+    local live=tab:Paragraph({Title="Live modules",Desc="Starting..."})
+    private.LiveModulesChanged=function()
+        if private.Hot then pcall(function() live:SetDesc(private.Hot.Describe()) end) end
+    end
+    private.LiveModulesChanged()
 end
 local function onTestHubSetupConfigs(tab)
     if runtime.ConfigDiscovery then return end
@@ -3379,7 +3390,160 @@ local function getCurrentActivityLabel()
     return "Idle"
 end
 
--- // Active Users board \\ --
+-- // Live modules \\ --
+-- Background systems that draw nothing in the hub run as live modules. hot/manifest.json
+-- lists each module's version and file; when a newer version is published it is downloaded,
+-- compiled and swapped in while the hub keeps running: no menu reload, no stopped tasks.
+-- Changes to the hub's UI still ship as a normal release (bgsiscript-version.json).
+-- A module file starts with "-- @hot <name> <version>" and returns
+-- function(ctx) -> {Stop = function(reason) end}; ctx.Alive() turns false once it is replaced
+-- ("swap") or the hub unloads ("unload"). A failed swap restarts the version that was running.
+-- Publish with: python tools/hot_release.py <name>
+local Hot = {Modules = {}, Order = {}}
+private.Hot = Hot
+-- refs/heads/main: the plain /main/ raw URL can serve an old copy for many minutes.
+local HOT_ROOT = "https://raw.githubusercontent.com/nf4z/larp/refs/heads/main/"
+Hot.Env = {
+    runtime = runtime, private = private, player = player, HttpService = HttpService,
+    request = request, realTask = realTask,
+    discordWebhookUrl = discordWebhookUrl, getOrCreateLocalSessionId = getOrCreateLocalSessionId,
+    SESSION_WEBHOOK = SESSION_WEBHOOK, ACTIVE_USERS_MESSAGE_ID = ACTIVE_USERS_MESSAGE_ID,
+}
+
+local function hotLog(name, message) print("[BGSIScript live:" .. name .. "] " .. tostring(message)) end
+
+local function hotStart(name, factory, version, origin)
+    local instance = {alive = true, factory = factory, version = version, origin = origin}
+    local ctx = setmetatable({
+        Name = name, Version = version,
+        Alive = function() return instance.alive and runtime.Active end,
+        Log = function(message) hotLog(name, message) end,
+    }, {__index = Hot.Env})
+    local ok, handle = pcall(factory, ctx)
+    if not ok or type(handle) ~= "table" then
+        instance.alive = false
+        return nil, ok and "module returned no handle" or tostring(handle)
+    end
+    instance.handle = handle
+    return instance
+end
+
+local function hotStop(instance, reason)
+    if not instance or not instance.alive then return end
+    instance.alive = false
+    if type(instance.handle.Stop) == "function" then
+        local ok, err = pcall(instance.handle.Stop, reason)
+        if not ok then warn("[BGSIScript] live module stop failed: " .. tostring(err)) end
+    end
+end
+
+-- Registers the copy built into this release; Hot.Start runs it until a newer one arrives.
+function Hot.Builtin(name, version, factory)
+    Hot.Modules[name] = {name = name, factory = factory, version = version}
+    table.insert(Hot.Order, name)
+end
+
+function Hot.Describe()
+    local parts = {}
+    for _, name in ipairs(Hot.Order) do
+        local entry = Hot.Modules[name]
+        local current = entry.current
+        parts[#parts + 1] = name .. " v" .. tostring(current and current.version or entry.version)
+            .. (current and current.origin == "live" and " (live)" or "")
+    end
+    return #parts > 0 and table.concat(parts, ", ") or "none"
+end
+
+local function hotSwap(entry, info, version)
+    local ok, factory = pcall(function()
+        local source = game:HttpGet(HOT_ROOT .. info.path, true)
+        assert(type(source) == "string", "empty download")
+        assert(tonumber(source:match("^%-%- @hot " .. entry.name .. " (%d+)")) == version, "file header does not match the manifest")
+        local chunk, reason = private.loadstring(source, "@live-" .. entry.name .. "-v" .. version)
+        assert(type(chunk) == "function", tostring(reason or "did not compile"))
+        local result = chunk()
+        assert(type(result) == "function", "module did not return a function")
+        return result
+    end)
+    if not ok then
+        entry.failed = version
+        warn("[BGSIScript] live " .. entry.name .. " v" .. version .. " not loaded: " .. tostring(factory))
+        return false
+    end
+    local previous = entry.current
+    hotStop(previous, "swap")
+    local started, reason = hotStart(entry.name, factory, version, "live")
+    if started then
+        entry.current = started
+        hotLog(entry.name, "updated to v" .. version .. " in the background")
+        if private.LiveModulesChanged then pcall(private.LiveModulesChanged) end
+        return true
+    end
+    entry.failed = version
+    warn("[BGSIScript] live " .. entry.name .. " v" .. version .. " failed to start, keeping v"
+        .. tostring(previous and previous.version) .. ": " .. tostring(reason))
+    if previous then entry.current = hotStart(entry.name, previous.factory, previous.version, previous.origin) end
+    return false
+end
+
+-- Returns the number of modules swapped, or nil and a reason.
+function Hot.Check()
+    if Hot.Checking or not runtime.Active then return nil, "busy" end
+    Hot.Checking = true
+    local ok, result = pcall(function()
+        local manifest = HttpService:JSONDecode(game:HttpGet(HOT_ROOT .. "hot/manifest.json", true))
+        assert(type(manifest) == "table" and manifest.schema == 1 and type(manifest.modules) == "table", "invalid manifest")
+        local swapped = 0
+        for _, name in ipairs(Hot.Order) do
+            local entry, info = Hot.Modules[name], manifest.modules[name]
+            local version = type(info) == "table" and tonumber(info.version)
+            local running = entry.current and entry.current.version or 0
+            if version and version > running and version ~= entry.failed
+                and (tonumber(info.minRevision) or 0) <= runtime.Revision
+                and type(info.path) == "string" and info.path == ("hot/" .. name .. "/v" .. version .. ".lua") then
+                if hotSwap(entry, info, version) then swapped = swapped + 1 end
+            end
+        end
+        return swapped
+    end)
+    Hot.Checking = false
+    if ok then return result end
+    return nil, result
+end
+
+function Hot.Start()
+    if Hot.Started then return end
+    Hot.Started = true
+    for _, name in ipairs(Hot.Order) do
+        local entry = Hot.Modules[name]
+        local started, reason = hotStart(name, entry.factory, entry.version, "built in")
+        entry.current = started
+        if not started then warn("[BGSIScript] live " .. name .. " failed to start: " .. tostring(reason)) end
+    end
+    if private.LiveModulesChanged then pcall(private.LiveModulesChanged) end
+    table.insert(runtime.Restore, function()
+        for _, name in ipairs(Hot.Order) do hotStop(Hot.Modules[name].current, "unload") end
+    end)
+    realTask.spawn(function()
+        realTask.wait(math.random(15, 30))
+        while runtime.Active and actualGlobals._BGSI_TestHub == runtime do
+            local swapped, reason = Hot.Check()
+            if swapped == nil and reason ~= "busy" then hotLog("loader", "check failed: " .. tostring(reason)) end
+            realTask.wait(120 + math.random(0, 30))
+        end
+    end)
+end
+
+-- @hot-begin activeUsers
+Hot.Builtin("activeUsers", 1, (function()
+-- @hot activeUsers 1
+-- Live module: the shared "Active Users" Discord board. Loaded by the hub's live-module
+-- system (see "Live modules" in bgsiscript); a newer version here replaces the running one
+-- without reloading the hub. Returns function(ctx) -> {Stop = function(reason) end}.
+return function(ctx)
+local HttpService = ctx.HttpService
+local player = ctx.player
+
 -- One shared Discord message lists every running account, grouped by session (machine).
 -- Every account edits only its own line: read the message, drop lines older than
 -- ACTIVE_STALE_AFTER, replace its own line, write it back, then re-check that it stuck.
@@ -3391,7 +3555,7 @@ local ACTIVE_STALE_AFTER = 180
 local ACTIVE_HEADER = "^### Session `?([%w]+)`?"
 local ACTIVE_ZW = {0x200B, 0x200C, 0x200D, 0x2060} -- base-4 digits, all invisible in Discord
 local ACTIVE_ZW_DIGIT = {[0x200B] = 0, [0x200C] = 1, [0x200D] = 2, [0x2060] = 3}
-local activeBoardUrl = discordWebhookUrl(SESSION_WEBHOOK .. "/messages/" .. ACTIVE_USERS_MESSAGE_ID, false)
+local activeBoardUrl = ctx.discordWebhookUrl(ctx.SESSION_WEBHOOK .. "/messages/" .. ctx.ACTIVE_USERS_MESSAGE_ID, false)
 
 local function shortCode(text)
     local hash = 5381
@@ -3411,14 +3575,14 @@ local function activeSessionCode()
     -- The executor's shared workspace file is the same for every account on this PC.
     -- gethwid() is not: executors return a different value for each Roblox client, which
     -- put every account in its own session (v173).
-    local ok, code = pcall(getOrCreateLocalSessionId)
+    local ok, code = pcall(ctx.getOrCreateLocalSessionId)
     local source = "shared session file"
     if ok and code then
         sessionCode = code
     else
         sessionCode, source = shortCode("roblox:" .. tostring(player.UserId)), "this account only (no executor file access)"
     end
-    print("[BGSIScript] Active Users session " .. sessionCode .. " from " .. source)
+    ctx.Log("session " .. sessionCode .. " from " .. source)
     return sessionCode
 end
 
@@ -3450,7 +3614,7 @@ local function unescapeName(text) return (text:gsub("\\(.)", "%1")) end
 
 -- Returns status, body. A 429 waits out Discord's retry_after first.
 local function activeBoardRequest(method, payload)
-    local ok, response = pcall(request, {
+    local ok, response = pcall(ctx.request, {
         Url = activeBoardUrl,
         Method = method,
         Headers = {["Content-Type"] = "application/json"},
@@ -3603,34 +3767,47 @@ local function activeLineListed()
     return false
 end
 
-local function startActiveUsersBoard()
-    table.insert(runtime.Restore, function() task.spawn(publishActiveLine, true) end)
-    task.spawn(function()
-        task.wait(math.random(3, 15)) -- spread out accounts that launch together
-        local lastWrite = -math.huge
-        while runtime.Active do
-            if os.clock() - lastWrite >= ACTIVE_REFRESH then
-                local ok, status = publishActiveLine(false)
-                if ok then
-                    lastWrite = os.clock()
-                    -- Another account writing at the same moment can drop this line: re-check
-                    -- up to 3 times and write it back if it is missing.
-                    for _ = 1, 3 do
-                        task.wait(math.random(3, 8))
-                        if activeLineListed() ~= false then break end
-                        publishActiveLine(false)
-                    end
-                elseif status == 401 or status == 403 or status == 404 then
-                    warn("[BGSIScript] Active Users message was not found or is not editable by the configured webhook.")
-                    task.wait(600)
-                else
-                    lastWrite = os.clock() - ACTIVE_REFRESH + 20 -- try again in 20 s
+
+local stopped = false
+task.spawn(function()
+    task.wait(math.random(3, 15)) -- spread out accounts that launch together
+    local lastWrite = -math.huge
+    while ctx.Alive() do
+        if os.clock() - lastWrite >= ACTIVE_REFRESH then
+            local ok, status = publishActiveLine(false)
+            if not ctx.Alive() then break end
+            if ok then
+                lastWrite = os.clock()
+                -- Another account writing at the same moment can drop this line: re-check
+                -- up to 3 times and write it back if it is missing.
+                for _ = 1, 3 do
+                    task.wait(math.random(3, 8))
+                    if not ctx.Alive() or activeLineListed() ~= false then break end
+                    publishActiveLine(false)
                 end
+            elseif status == 401 or status == 403 or status == 404 then
+                warn("[BGSIScript] Active Users message was not found or is not editable by the configured webhook.")
+                for _ = 1, 120 do if not ctx.Alive() then break end; task.wait(5) end
+            else
+                lastWrite = os.clock() - ACTIVE_REFRESH + 20 -- try again in 20 s
             end
-            task.wait(3 + math.random())
         end
-    end)
+        task.wait(3 + math.random())
+    end
+end)
+
+return {
+    -- "swap": a newer version takes over and refreshes the line itself.
+    -- "unload": the hub is closing, so take this account off the board.
+    Stop = function(reason)
+        if stopped then return end
+        stopped = true
+        if reason == "unload" then ctx.realTask.spawn(publishActiveLine, true) end
+    end,
+}
 end
+end)())
+-- @hot-end activeUsers
 
 task.spawn(function()
     local launchContent = table.concat({
@@ -3653,7 +3830,7 @@ task.spawn(function()
         warn("[BGSIScript] Launch log could not be delivered after 3 attempts.")
     end
 
-    startActiveUsersBoard()
+    Hot.Start()
 end)
 
 -- Active-session reporting uses the dedicated Discord session webhook above; no external relay is required.
