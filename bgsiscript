@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 79 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 80 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 79 then
+if prior and prior.Starting and prior.Revision == 80 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 79, ScriptVersion = "v168", State = private}
+local runtime = {Starting = true, Revision = 80, ScriptVersion = "v169", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -829,77 +829,113 @@ local okBgsi, bgsiError = pcall(applyBgsiSettings)
 if not okBgsi then warn("[@qtrzip] bgsiSettings ignored: " .. tostring(bgsiError)) end
 
 -- // Intro skip \\ --
+-- How the game's intro works (Client.Gui.Animations.Intro): it clones Assets.Intro into
+-- PlayerGui, disables PlayerGui.ScreenGui, waits for LocalData:IsReady(), then hooks the Play
+-- button with ClickableButton (which adds a UIScale to Play.Button). Play runs finish(): it
+-- re-enables ScreenGui, destroys the Intro gui and sets Intro.IsPlaying = false.
 do
     -- On unless turned off; nothing is saved until the toggle is changed.
     local introSettings = type(getgenv().HubSettings.intro) == "table" and getgenv().HubSettings.intro or {}
-    local function activateIntroButton(button)
-        if not button or not button:IsA("GuiButton") or not button.Visible then return false end
-        if type(firesignal) == "function" and pcall(firesignal, button.Activated) then return true end
-        local pressed = pcall(function()
-            button:SetAttribute("ButtonActivated", true)
-            task.wait()
-            button:SetAttribute("Pressed", true)
-            task.wait()
-            button:SetAttribute("Pressed", false)
-            task.wait()
-            button:SetAttribute("ButtonActivated", false)
+    local ReplicatedStorage = game:GetService("ReplicatedStorage")
+    local function introModule()
+        local ok, module = pcall(function()
+            local source = ReplicatedStorage:FindFirstChild("Client")
+            source = source and source:FindFirstChild("Gui")
+            source = source and source:FindFirstChild("Animations")
+            source = source and source:FindFirstChild("Intro")
+            return source and require(source)
         end)
-        return pressed or pcall(function() button:Activate() end)
+        return ok and type(module) == "table" and module or nil
     end
-    -- The game's intro: a Play screen, then (on some clients) a graphics-quality choice.
-    local function skipIntro(intro)
-        if not intro.Enabled then return false end
-        local play = intro:FindFirstChild("Play")
-        if play and play.Visible then return activateIntroButton(play:FindFirstChild("Button")) end
-        local graphics = intro:FindFirstChild("Graphics")
-        if graphics and graphics.Visible then
-            local content = graphics:FindFirstChild("Content")
-            local low = content and content:FindFirstChild("Low")
-            local action = low and low:FindFirstChild("Action")
-            return activateIntroButton(action and action:FindFirstChild("Button"))
+    local function playButton(intro)
+        local play = intro and intro:FindFirstChild("Play")
+        local button = play and play:FindFirstChild("Button")
+        return button and button:IsA("GuiButton") and button or nil
+    end
+    -- Skippable once the game has hooked the Play button (it only does that after data loaded).
+    local function introSkippable(intro)
+        local button = playButton(intro)
+        return button ~= nil and button:FindFirstChildOfClass("UIScale") ~= nil
+    end
+    local function introDone(playerGui)
+        local intro = playerGui and playerGui:FindFirstChild("Intro")
+        return not (intro and intro.Enabled)
+    end
+    -- Press Play: call the game's own Activated handler (works without a screen), falling
+    -- back to firesignal for executors without getconnections.
+    local function pressPlay(button)
+        local called = false
+        if type(getconnections) == "function" then
+            pcall(function()
+                for _, connection in ipairs(getconnections(button.Activated)) do
+                    local fn = connection.Function
+                    if type(fn) == "function" then task.spawn(pcall, fn); called = true
+                    elseif connection.Fire then pcall(connection.Fire, connection); called = true end
+                end
+            end)
         end
-        return false
+        if not called and type(firesignal) == "function" then
+            called = pcall(firesignal, button.Activated)
+            if not called then called = pcall(firesignal, button.MouseButton1Click) end
+        end
+        return called
+    end
+    -- Last resort: do what the game's finish() does.
+    local function finishIntro(playerGui, intro)
+        pcall(function()
+            local screen = playerGui:FindFirstChild("ScreenGui")
+            if screen then screen.Enabled = true end
+        end)
+        pcall(function() intro.Enabled = false end)
+        pcall(function() intro:Destroy() end)
+        local module = introModule()
+        if module then pcall(function() module.IsPlaying = false end) end
+        pcall(function() game:GetService("StarterGui"):SetCoreGuiEnabled(Enum.CoreGuiType.All, true) end)
     end
     local introRunning = false
     local function startIntroSkip()
         if introRunning or introSettings.enabled == false then return end
         introRunning = true
         task.spawn(function()
-            -- Pressing Play before the game (and its intro script) has finished loading skips
-            -- the intro's fade-out and leaves the screen black, which happened when the hub ran
-            -- from autoexec. So: wait for the game to load, press only once the button has been
-            -- showing for 1.5s, and give each press 2s to take effect.
             if not game:IsLoaded() then game.Loaded:Wait() end
             local player = Players.LocalPlayer
             local playerGui = player and player:WaitForChild("PlayerGui", 30)
-            local deadline, seen = os.clock() + 180, false
-            local shownSince, lastPress = nil, 0
+            local deadline, seen = os.clock() + 240, false
+            local seenAt, skippableAt, firstPress, lastPress, presses = nil, nil, nil, 0, 0
             while playerGui and runtime.Active and introSettings.enabled ~= false and os.clock() < deadline do
                 local intro = playerGui:FindFirstChild("Intro")
-                if intro then
+                if intro and intro.Enabled then
                     seen = true
-                    local play = intro:FindFirstChild("Play")
-                    local graphics = intro:FindFirstChild("Graphics")
-                    local showing = intro.Enabled and ((play and play.Visible) or (graphics and graphics.Visible))
-                    if showing then
-                        shownSince = shownSince or os.clock()
-                        if os.clock() - shownSince >= 1.5 and os.clock() - lastPress >= 2 then
-                            lastPress = os.clock()
-                            pcall(skipIntro, intro)
+                    seenAt = seenAt or os.clock()
+                    local now = os.clock()
+                    if introSkippable(intro) then
+                        skippableAt = skippableAt or now
+                        -- Give the hook 1 s to settle, then press every 3 s (finish() takes ~2 s).
+                        if now - skippableAt >= 1 and now - lastPress >= 3 and presses < 4 then
+                            lastPress, presses = now, presses + 1
+                            firstPress = firstPress or now
+                            local ok = pressPlay(playerGui:FindFirstChild("Intro") and playButton(intro))
+                            if presses == 1 then print("[startup] pressing Play on the loading screen" .. (ok and "" or " (no click API)")) end
                         end
-                    else
-                        shownSince = nil
                     end
-                elseif seen then
+                    -- Pressing didn't close it (or the game never hooked Play): finish it ourselves.
+                    if (firstPress and now - firstPress >= 12) or (not firstPress and now - seenAt >= 90) then
+                        finishIntro(playerGui, intro)
+                        print("[startup] closed the loading screen directly")
+                        break
+                    end
+                elseif seen or (intro and not intro.Enabled) then
                     break -- the intro is gone
                 end
-                task.wait(0.1)
+                task.wait(0.25)
             end
             introRunning = false
         end)
     end
     private.IntroSettings = introSettings
     private.StartIntroSkip = startIntroSkip
+    private.IntroDone = introDone
+    private.IntroSkippable = introSkippable
     startIntroSkip()
 end
 
@@ -944,16 +980,14 @@ do
         local data = LocalData:Get()
         return type(data) == "table" and next(data) ~= nil
     end)
-    -- Loading screen: with intro skip on, wait until it has been skipped (gone or disabled);
-    -- with it off, wait until it is skippable (Play or graphics choice showing).
+    -- Loading screen: with intro skip on, wait until it has closed; with it off, wait until
+    -- it is skippable (the game hooked the Play button after loading data).
     if hasScreen then
         stage("loading screen", 120, function()
             local playerGui = player:FindFirstChild("PlayerGui")
-            local intro = playerGui and playerGui:FindFirstChild("Intro")
-            if not intro or not intro.Enabled then return true end
+            if private.IntroDone(playerGui) then return true end
             if introSettings.enabled ~= false then return false end
-            local play, graphics = intro:FindFirstChild("Play"), intro:FindFirstChild("Graphics")
-            return (play and play.Visible) or (graphics and graphics.Visible)
+            return private.IntroSkippable(playerGui:FindFirstChild("Intro"))
         end)
     end
     task.wait(1)
