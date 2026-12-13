@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 80 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 81 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 80 then
+if prior and prior.Starting and prior.Revision == 81 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 80, ScriptVersion = "v169", State = private}
+local runtime = {Starting = true, Revision = 81, ScriptVersion = "v170", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -2743,7 +2743,13 @@ local EggScanner = (function()
 
     function scanner.Teleport(name)
         if scanner.IsHatchable(name) == false then return false end
-        local location = scanner.Get(name)
+        -- Reuse the last found location while its model still exists: a full rescan of
+        -- Rendered on every hatch-loop pass is very slow on a CPU-limited (ZeroFarm) tab.
+        local location = cached and cached[name]
+        if not (location and location.exact and typeof(location.instance) == "Instance"
+            and location.instance:IsDescendantOf(workspace) and tick() - cacheTime < 60) then
+            location = scanner.Get(name)
+        end
         local character = Players.LocalPlayer.Character
         local root = character and character:FindFirstChild("HumanoidRootPart")
         if not location or not root then return false end
@@ -2777,6 +2783,62 @@ local EggScanner = (function()
 
     return scanner
 end)()
+
+-- // Paced hatching \\ --
+-- The server sets the player's "NextEggOpenAt" attribute after each hatch and ignores any
+-- HatchEgg sent before it, so firing every 0.05 s only wastes CPU (ZeroFarm allows ~1/10 of
+-- a core) and network. Like the game's own auto-hatch: wait for that time, then fire once
+-- with no more eggs than StatsUtil:GetMaxEggHatches allows.
+do
+    local storage = game:GetService("ReplicatedStorage")
+    local Remote, LocalData, TimeModule, StatsUtil
+    local function load()
+        if Remote then return true end
+        pcall(function() Remote = require(storage.Shared.Framework.Network.Remote) end)
+        pcall(function() LocalData = require(storage.Client.Framework.Services.LocalData) end)
+        pcall(function() TimeModule = require(storage.Shared.Framework.Utilities.Math.Time) end)
+        pcall(function() StatsUtil = require(storage.Shared.Utils.Stats.StatsUtil) end)
+        return Remote ~= nil
+    end
+    local function serverNow()
+        if TimeModule and type(TimeModule.now) == "function" then
+            local ok, value = pcall(TimeModule.now)
+            if ok and type(value) == "number" then return value end
+        end
+        return workspace:GetServerTimeNow()
+    end
+    local maxValue, maxAt = nil, -math.huge
+    local function maxHatches()
+        if os.clock() - maxAt < 10 then return maxValue end
+        maxAt = os.clock()
+        local ok, value = pcall(function() return StatsUtil:GetMaxEggHatches(LocalData:Get()) end)
+        maxValue = ok and tonumber(value) and value >= 1 and math.floor(value) or nil
+        return maxValue
+    end
+    local function nextOpen()
+        local player = Players.LocalPlayer
+        return tonumber(player and player:GetAttribute("NextEggOpenAt")) or 0
+    end
+    private.HatchMax = maxHatches
+    -- Yields until the egg cooldown is over (at most 3 s), fires once, then waits up to
+    -- 0.5 s for the server to move the cooldown so the caller's loop can't double-fire.
+    function private.PacedHatch(egg, amount)
+        if type(egg) ~= "string" or egg == "" or not load() then return false end
+        local wait = nextOpen() - 0.25 - serverNow()
+        if wait > 0 then
+            task.wait(math.min(wait, 3))
+            if nextOpen() - 0.25 > serverNow() then return false end
+        end
+        local count = math.max(1, math.floor(tonumber(amount) or 12))
+        local limit = maxHatches()
+        if limit then count = math.min(count, limit) end
+        local before = nextOpen()
+        local ok = pcall(function() Remote:FireServer("HatchEgg", egg, count) end)
+        local sentAt = os.clock()
+        while os.clock() - sentAt < 0.5 and nextOpen() == before do task.wait() end
+        return ok
+    end
+end
 
 -- // Startup diagnostics \\ --
 -- One console line every 15 s for the first 5 minutes, then every minute, showing what
@@ -8141,7 +8203,7 @@ local function startSpamE()
                 eggToHatch = selectedEgg
             end
             if type(eggToHatch) == "string" and eggToHatch ~= "" and eggToHatch ~= "Unknown" then
-                pcall(function() Remote:FireServer("HatchEgg", eggToHatch, HATCH_AMOUNT) end)
+                getgenv().PacedHatch(eggToHatch, HATCH_AMOUNT)
             end
             task.wait(0.1)
         end
@@ -8211,7 +8273,7 @@ EggsTab:Toggle({
                                 last4xTeleport = now
                             end
 
-                            pcall(function() Remote:FireServer("HatchEgg", egg.Name, HATCH_AMOUNT) end)
+                            getgenv().PacedHatch(egg.Name, HATCH_AMOUNT)
                             task.wait(0.05)
                         else
                             if current4x then
@@ -8370,7 +8432,7 @@ EggsTab:Toggle({
                             getgenv().ActivityStatus.trigger = true
                             wasActive = true
                         end
-                        pcall(function() Remote:FireServer("HatchEgg", selectedEgg, HATCH_AMOUNT) end)
+                        getgenv().PacedHatch(selectedEgg, HATCH_AMOUNT)
                         task.wait(0.05)
                     else
                         if not wasActive then
@@ -8379,7 +8441,7 @@ EggsTab:Toggle({
                             wasActive = true
                         end
                         if teleportToEgg(selectedEgg) then
-                            pcall(function() Remote:FireServer("HatchEgg", selectedEgg, HATCH_AMOUNT) end)
+                            getgenv().PacedHatch(selectedEgg, HATCH_AMOUNT)
                         end
                         task.wait(0.05)
                     end
@@ -8542,7 +8604,7 @@ EggsTab:Toggle({
                             getgenv().ActivityStatus.trigger = true
                             wasActive = true
                         end
-                        pcall(function() Remote:FireServer("HatchEgg", currentBountyEgg, HATCH_AMOUNT) end)
+                        getgenv().PacedHatch(currentBountyEgg, HATCH_AMOUNT)
                         task.wait(0.05)
                     else
                         if not wasActive then
@@ -8551,7 +8613,7 @@ EggsTab:Toggle({
                             wasActive = true
                         end
                         if teleportToEgg(currentBountyEgg) then
-                            pcall(function() Remote:FireServer("HatchEgg", currentBountyEgg, HATCH_AMOUNT) end)
+                            getgenv().PacedHatch(currentBountyEgg, HATCH_AMOUNT)
                         end
                         task.wait(0.05)
                     end
@@ -8648,7 +8710,7 @@ EggsTab:Toggle({
                             getgenv().ActivityStatus.trigger = true
                             wasActive = true
                         end
-                        pcall(function() Remote:FireServer("HatchEgg", selectedXLEgg, HATCH_AMOUNT) end)
+                        getgenv().PacedHatch(selectedXLEgg, HATCH_AMOUNT)
                         task.wait(0.05)
                     else
                         if not wasActive then
@@ -8657,7 +8719,7 @@ EggsTab:Toggle({
                             wasActive = true
                         end
                         if teleportToEgg(selectedXLEgg) then
-                            pcall(function() Remote:FireServer("HatchEgg", selectedXLEgg, HATCH_AMOUNT) end)
+                            getgenv().PacedHatch(selectedXLEgg, HATCH_AMOUNT)
                         end
                         task.wait(0.05)
                     end
@@ -8703,7 +8765,7 @@ task.spawn(function()
                             last4xTeleport = now
                         end
 
-                        pcall(function() Remote:FireServer("HatchEgg", egg.Name, HATCH_AMOUNT) end)
+                        getgenv().PacedHatch(egg.Name, HATCH_AMOUNT)
                         task.wait(0.05)
                     else
                         if current4x then
@@ -8755,7 +8817,7 @@ task.spawn(function()
                         getgenv().ActivityStatus.trigger = true
                         wasActive = true
                     end
-                    pcall(function() Remote:FireServer("HatchEgg", selectedEgg, HATCH_AMOUNT) end)
+                    getgenv().PacedHatch(selectedEgg, HATCH_AMOUNT)
                     task.wait(0.05)
                 else
                     if not wasActive then
@@ -8764,7 +8826,7 @@ task.spawn(function()
                         wasActive = true
                     end
                     if teleportToEgg(selectedEgg) then
-                        pcall(function() Remote:FireServer("HatchEgg", selectedEgg, HATCH_AMOUNT) end)
+                        getgenv().PacedHatch(selectedEgg, HATCH_AMOUNT)
                     end
                     task.wait(0.05)
                 end
@@ -8812,7 +8874,7 @@ task.spawn(function()
                         getgenv().ActivityStatus.trigger = true
                         wasActive = true
                     end
-                    pcall(function() Remote:FireServer("HatchEgg", currentBountyEgg, HATCH_AMOUNT) end)
+                    getgenv().PacedHatch(currentBountyEgg, HATCH_AMOUNT)
                     task.wait(0.05)
                 else
                     if not wasActive then
@@ -8821,7 +8883,7 @@ task.spawn(function()
                         wasActive = true
                     end
                     if teleportToEgg(currentBountyEgg) then
-                        pcall(function() Remote:FireServer("HatchEgg", currentBountyEgg, HATCH_AMOUNT) end)
+                        getgenv().PacedHatch(currentBountyEgg, HATCH_AMOUNT)
                     end
                     task.wait(0.05)
                 end
@@ -12390,7 +12452,7 @@ local function completeQuest(quest)
             end
             task.wait(0.5)
             while true do
-                pcall(function() Remote:FireServer("HatchEgg", eggName, HATCH_AMOUNT) end)
+                getgenv().PacedHatch(eggName, HATCH_AMOUNT)
                 task.wait(1)
                 local newQuests = getActiveQuests(quest.id:match("^(.-)%d+$") or "")
                 local stillActive = false
@@ -12411,7 +12473,7 @@ local function completeQuest(quest)
             end
             task.wait(0.5)
             while true do
-                pcall(function() Remote:FireServer("HatchEgg", "Spikey Egg", HATCH_AMOUNT) end)
+                getgenv().PacedHatch("Spikey Egg", HATCH_AMOUNT)
                 task.wait(1)
                 local newQuests = getActiveQuests(quest.id:match("^(.-)%d+$") or "")
                 local stillActive = false
@@ -12565,7 +12627,7 @@ local function completeQuest(quest)
                     if teleportToQuestEgg("Rainbow Egg") then
                         task.wait(0.5)
                         for i = 1, 3 do
-                            pcall(function() Remote:FireServer("HatchEgg", "Rainbow Egg", 12) end)
+                            getgenv().PacedHatch("Rainbow Egg", 12)
                             task.wait(1)
                         end
                     end
