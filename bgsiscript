@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 78 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 79 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 78 then
+if prior and prior.Starting and prior.Revision == 79 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 78, ScriptVersion = "v167", State = private}
+local runtime = {Starting = true, Revision = 79, ScriptVersion = "v168", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -901,6 +901,63 @@ do
     private.IntroSettings = introSettings
     private.StartIntroSkip = startIntroSkip
     startIntroSkip()
+end
+
+-- // Wait for the game to finish loading \\ --
+-- ZeroFarm starts the script as soon as the character spawns, before the game's client has
+-- built PlayerGui.ScreenGui, loaded profile data or shown its loading screen. Game modules
+-- required that early fail ("ScreenGui is not a valid member of PlayerGui"), so wait for each
+-- stage first. Every stage has a timeout so a tab without the game's client scripts still runs.
+do
+    local executor = ""
+    pcall(function() executor = tostring((identifyexecutor and identifyexecutor()) or "") end)
+    private.IsZeroFarm = executor:find("ZeroPoint", 1, true) ~= nil
+    local player = Players.LocalPlayer
+    local ReplicatedStorage = game:GetService("ReplicatedStorage")
+    local introSettings = private.IntroSettings or {}
+    local function stage(label, timeout, check)
+        local deadline, announced = os.clock() + timeout, false
+        while runtime.Active and os.clock() < deadline do
+            local ok, ready = pcall(check)
+            if ok and ready then
+                if announced then print("[startup] " .. label .. " ready") end
+                return true
+            end
+            if not announced then announced = true; print("[startup] waiting for " .. label .. "...") end
+            task.wait(0.5)
+        end
+        print("[startup] " .. label .. " not ready after " .. timeout .. " s, continuing")
+        return false
+    end
+    stage("game to load", 60, function() return game:IsLoaded() end)
+    stage("character", 60, function()
+        local character = player.Character
+        return character and character:FindFirstChild("HumanoidRootPart") ~= nil
+    end)
+    local hasScreen = stage("PlayerGui.ScreenGui", 90, function()
+        local playerGui = player:FindFirstChild("PlayerGui")
+        return playerGui and playerGui:FindFirstChild("ScreenGui") ~= nil
+    end)
+    stage("profile data", 90, function()
+        local LocalData = require(ReplicatedStorage.Client.Framework.Services.LocalData)
+        if type(LocalData.IsReady) == "function" and not LocalData:IsReady() then return false end
+        local data = LocalData:Get()
+        return type(data) == "table" and next(data) ~= nil
+    end)
+    -- Loading screen: with intro skip on, wait until it has been skipped (gone or disabled);
+    -- with it off, wait until it is skippable (Play or graphics choice showing).
+    if hasScreen then
+        stage("loading screen", 120, function()
+            local playerGui = player:FindFirstChild("PlayerGui")
+            local intro = playerGui and playerGui:FindFirstChild("Intro")
+            if not intro or not intro.Enabled then return true end
+            if introSettings.enabled ~= false then return false end
+            local play, graphics = intro:FindFirstChild("Play"), intro:FindFirstChild("Graphics")
+            return (play and play.Visible) or (graphics and graphics.Visible)
+        end)
+    end
+    task.wait(1)
+    print("[startup] game ready" .. (private.IsZeroFarm and " (ZeroFarm)" or ""))
 end
 
 print("[@qtrzip] " .. tostring(runtime.ScriptVersion) .. " r" .. tostring(runtime.Revision) .. ": loading native game UI...")
@@ -2195,7 +2252,9 @@ do
         return root
     end
     local missing
-    for _, parts in ipairs({{"Shared", "Palette"}, {"Client", "Gui", "Utils", "AutoButtonColor"}, {"Client", "Gui", "Components", "Dropdown"}}) do
+    -- ZeroFarm tabs have no screen: skip building the menu entirely and save the CPU.
+    if private.IsZeroFarm then missing = "a screen (ZeroFarm)" end
+    for _, parts in ipairs(missing and {} or {{"Shared", "Palette"}, {"Client", "Gui", "Utils", "AutoButtonColor"}, {"Client", "Gui", "Components", "Dropdown"}}) do
         local module = find(ReplicatedStorage, table.unpack(parts))
         local loaded, result = false, nil
         if module then loaded, result = pcall(require, module) end
@@ -14043,7 +14102,8 @@ local function safeSet(obj, prop, value)
 end
 
 local function fpsJMX()
-    if getfpscap then
+    -- ZeroFarm sets the tab frame rate in script settings; a higher cap only costs CPU there.
+    if getfpscap and not private.IsZeroFarm then
         local oldCap = getfpscap()
         table.insert(runtime.Restore, function() setfpscap(oldCap) end)
         setfpscap(120)
