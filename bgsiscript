@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 75 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 76 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 75 then
+if prior and prior.Starting and prior.Revision == 76 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 75, ScriptVersion = "v164", State = private}
+local runtime = {Starting = true, Revision = 76, ScriptVersion = "v165", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -903,9 +903,9 @@ do
     startIntroSkip()
 end
 
-print("[@qtrzip] Loading native game UI...")
+print("[@qtrzip] " .. tostring(runtime.ScriptVersion) .. " r" .. tostring(runtime.Revision) .. ": loading native game UI...")
 
-local nativeUIOk, WindUI = pcall(function()
+local function buildNativeUI()
 -- TestHub: a local UI adapter built from BGSI's own cloned visuals and item APIs.
 -- No native control is reparented or connected to the game's setting remotes.
 local Players = game:GetService("Players")
@@ -2182,7 +2182,46 @@ end
 function library:Notify(props) status(props.Content or props.Title or "") end
 return library
 
-end)
+end
+-- Decide on the native UI without relying on pcall across yields (some headless executors,
+-- such as ZeroFarm without the game's client scripts, let those errors escape). First check
+-- that the game modules and screens the builder needs exist; only then build it, in its own
+-- thread with a deadline, so a failure there can never abort startup.
+local nativeUIOk, WindUI = false, nil
+do
+    local ReplicatedStorage = game:GetService("ReplicatedStorage")
+    local function find(root, ...)
+        for _, name in ipairs({...}) do root = root and root:FindFirstChild(name) end
+        return root
+    end
+    local missing
+    for _, parts in ipairs({{"Shared", "Palette"}, {"Client", "Gui", "Utils", "AutoButtonColor"}, {"Client", "Gui", "Components", "Dropdown"}}) do
+        local module = find(ReplicatedStorage, table.unpack(parts))
+        local loaded, result = false, nil
+        if module then loaded, result = pcall(require, module) end
+        if not (loaded and result) then missing = table.concat(parts, "."); break end
+    end
+    if not missing then
+        local playerGui = Players.LocalPlayer:FindFirstChild("PlayerGui") or Players.LocalPlayer:WaitForChild("PlayerGui", 10)
+        local screen = playerGui and (playerGui:FindFirstChild("ScreenGui") or playerGui:WaitForChild("ScreenGui", 10))
+        local inventory = screen and (screen:FindFirstChild("Inventory") or screen:WaitForChild("Inventory", 15))
+        if not (inventory and inventory:FindFirstChild("Frame")) then missing = "PlayerGui.ScreenGui.Inventory" end
+    end
+    if missing then
+        WindUI = "missing " .. missing
+    else
+        local finished = false
+        task.spawn(function()
+            local ok, result = pcall(buildNativeUI)
+            nativeUIOk, WindUI = ok, result
+            finished = true
+        end)
+        local deadline = os.clock() + 90
+        while not finished and os.clock() < deadline do task.wait(0.1) end
+        if not finished then nativeUIOk, WindUI = false, "native UI build did not finish" end
+        if nativeUIOk and type(WindUI) ~= "table" then nativeUIOk, WindUI = false, "native UI build returned nothing" end
+    end
+end
 if not nativeUIOk then
     -- ZeroFarm and other headless executors don't run the game's client GUI, so the native
     -- Settings menu can't be cloned. Run every feature without a menu instead: controls keep
