@@ -16262,55 +16262,120 @@ do
 	local maximumIndividualFragmentCount = type(fragmentUtil) == "table"
 		and tonumber(fragmentUtil.MAX_INDIVIDUAL_FRAGMENT_COUNT)
 		or 250
+	-- The summoned egg carries generic labels ("4x Luck Egg") alongside its real name
+	-- ("4x Luck Northern Egg"). The real names are keys in the game's Eggs data, so the
+	-- egg is matched against those: by full name, then by its image, then by its theme
+	-- word ("NORTHERN"). A generic "4x Luck ... Egg" match is only the last resort.
+	local luckEggData
+	local function getLuckEggData()
+		if luckEggData then
+			return luckEggData
+		end
+		local entries = {}
+		for name, info in pairs(type(eggDataModule) == "table" and eggDataModule or {}) do
+			local lower = type(name) == "string" and string.lower(name) or ""
+			if lower:match("^%d+x%s+luck") then
+				local theme = lower:gsub("^%d+x%s+luck%s+", ""):gsub("%s*egg$", "")
+				local image = type(info) == "table" and tostring(info.Image or ""):match("(%d+)") or nil
+				table.insert(entries, { name = name, lower = lower, theme = theme, image = image })
+			end
+		end
+		-- Longest first, so "4x Luck Northern Egg Golden" isn't read as "4x Luck Northern Egg".
+		table.sort(entries, function(left, right)
+			return #left.name > #right.name
+		end)
+		if #entries > 0 then
+			luckEggData = entries
+		end
+		return entries
+	end
 	activeStates.BGSI_Lite_FindLuckEggName = function()
 		local now = tick()
 		if now - (activeStates.BGSI_Lite_LuckEggCacheTime or 0) < 1 then
 			return activeStates.BGSI_Lite_LuckEggName
 		end
-		local function matchLuckEggName(candidateName)
-			if type(candidateName) ~= "string" then
-				return nil
+		local function remember(eggName)
+			activeStates.BGSI_Lite_LuckEggName = eggName
+			activeStates.BGSI_Lite_LuckEggCacheTime = now
+			return eggName
+		end
+		local entries = getLuckEggData()
+		local texts, images = {}, {}
+		local function addText(value)
+			if type(value) == "string" and value ~= "" then
+				table.insert(texts, string.lower((value:gsub("<[^>]->", ""))))
 			end
-			local lowerName = string.lower(candidateName)
-			local nameStart = string.find(lowerName, "4x luck", 1, true)
-			local nameEnd = nameStart and string.find(lowerName, "egg", nameStart, true)
-			return nameStart and nameEnd and candidateName:sub(nameStart, nameEnd + 2) or nil
 		end
 		local summonedEgg = workspace:FindFirstChild("SummonedEgg")
 		if summonedEgg then
 			local eggInstances = summonedEgg:GetDescendants()
 			table.insert(eggInstances, 1, summonedEgg)
 			for _, eggInstance in ipairs(eggInstances) do
-				local eggName = matchLuckEggName(eggInstance.Name)
-				if not eggName and eggInstance:IsA("StringValue") then
-					eggName = matchLuckEggName(eggInstance.Value)
-				elseif
-					not eggName
-					and (eggInstance:IsA("TextLabel") or eggInstance:IsA("TextButton") or eggInstance:IsA("TextBox"))
-				then
-					eggName = matchLuckEggName(eggInstance.Text)
+				addText(eggInstance.Name)
+				if eggInstance:IsA("StringValue") then
+					addText(eggInstance.Value)
+				elseif eggInstance:IsA("TextLabel") or eggInstance:IsA("TextButton") or eggInstance:IsA("TextBox") then
+					addText(eggInstance.Text)
+				elseif eggInstance:IsA("ImageLabel") or eggInstance:IsA("ImageButton") then
+					images[tostring(eggInstance.Image):match("(%d+)") or ""] = true
+				elseif eggInstance:IsA("Decal") or eggInstance:IsA("Texture") then
+					images[tostring(eggInstance.Texture):match("(%d+)") or ""] = true
 				end
-				if not eggName then
-					for _, attributeValue in pairs(eggInstance:GetAttributes()) do
-						eggName = matchLuckEggName(attributeValue)
-						if eggName then
-							break
-						end
-					end
+				for _, attributeValue in pairs(eggInstance:GetAttributes()) do
+					addText(attributeValue)
 				end
-				if eggName then
-					activeStates.BGSI_Lite_LuckEggName = eggName
-					activeStates.BGSI_Lite_LuckEggCacheTime = now
-					return eggName
+			end
+		end
+		local function anyText(needle)
+			for _, text in ipairs(texts) do
+				if string.find(text, needle, 1, true) then
+					return true
+				end
+			end
+			return false
+		end
+		for _, entry in ipairs(entries) do
+			if anyText(entry.lower) then
+				return remember(entry.name)
+			end
+		end
+		local generic
+		for _, text in ipairs(texts) do
+			local nameStart = string.find(text, "4x luck", 1, true)
+			if nameStart then
+				generic = text
+				break
+			end
+		end
+		if summonedEgg and (generic or next(images)) then
+			for _, entry in ipairs(entries) do
+				if entry.image and images[entry.image] then
+					return remember(entry.name)
+				end
+			end
+			for _, entry in ipairs(entries) do
+				if entry.theme ~= "" and anyText(entry.theme) then
+					return remember(entry.name)
 				end
 			end
 		end
 		for _, eggName in ipairs(safeGetChildren(true)) do
-			local matchingEggName = matchLuckEggName(eggName)
-			if matchingEggName then
-				activeStates.BGSI_Lite_LuckEggName = matchingEggName
-				activeStates.BGSI_Lite_LuckEggCacheTime = now
-				return matchingEggName
+			local lower = type(eggName) == "string" and string.lower(eggName) or ""
+			for _, entry in ipairs(entries) do
+				if lower == entry.lower then
+					return remember(entry.name)
+				end
+			end
+		end
+		if generic then
+			local nameStart = string.find(generic, "4x luck", 1, true)
+			local nameEnd = string.find(generic, "egg", nameStart, true)
+			if nameEnd then
+				-- Title case, as the game writes egg names.
+				local name = generic:sub(nameStart, nameEnd + 2):gsub("(%a)([%w']*)", function(first, rest)
+					return first:upper() .. rest
+				end)
+				return remember((name:gsub("^4X", "4x")))
 			end
 		end
 		activeStates.BGSI_Lite_LuckEggName = nil
