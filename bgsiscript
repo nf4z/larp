@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 73 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 74 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 73 then
+if prior and prior.Starting and prior.Revision == 74 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 73, ScriptVersion = "v162", State = private}
+local runtime = {Starting = true, Revision = 74, ScriptVersion = "v163", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -753,8 +753,10 @@ local function applyBgsiSettings()
     set("fishing", "autoSellWhenFull", bool(misc.AUTO_SELL_FISH))
 
     -- Christmas event
-    set("christmas", "autoBuy", bool(christmas.BUY_CHRISTMAS_GIFTSHOP))
-    set("christmas", "pass", bool(christmas.CLAIM_EVENT_REWARDS))
+    set("christmas", "passClaim", bool(christmas.CLAIM_EVENT_REWARDS))
+    set("christmas", "pass", bool(christmas.DO_CHRISTMAS_PASS_QUESTS))
+    set("christmas", "passReset", bool(christmas.RESTART_CHRISTMAS_PASS))
+    set("christmas", "rain", bool(christmas.CHRISTMAS_PRESENT_RAIN))
     set("christmas", "chest", bool(christmas.CLAIM_PEPPERMINT_CHEST))
     set("christmas", "upgrades", bool(christmas.AUTO_CHRISTMAS_UPGRADES))
     set("christmas", "gifts", bool(christmas.GRIND_HOUSES))
@@ -775,6 +777,51 @@ local function applyBgsiSettings()
     end
     local iceAmount = num(christmas.ICE_SHRINE_POTION_AMOUNT)
     if iceAmount and iceAmount > 0 then set("shrine", "iceAmount", math.floor(iceAmount)) end
+
+    -- Shops: items may be display names ("Aurora Elixir") or saved item IDs; {} = buy everything.
+    local function list(value) if type(value) == "table" then return value end end
+    set("xmasGiftShop", "autoBuy", bool(christmas.BUY_CHRISTMAS_GIFTSHOP))
+    set("xmasGiftShop", "items", list(christmas.CHRISTMAS_GIFTSHOP_ITEMS))
+    set("xmasCandyShop", "autoBuy", bool(christmas.BUY_CANDYCANE_SHOP))
+    set("xmasCandyShop", "items", list(christmas.CANDYCANE_SHOP_ITEMS))
+    set("darkMarketShop", "autoBuy", bool(misc.BUY_DARK_MARKET_SHOP))
+    set("darkMarketShop", "items", list(misc.DARK_MARKET_ITEMS))
+
+    -- Hatching extras
+    set("eggs", "autoSpamE", bool(hatching.SPAM_E))
+    set("eggs", "auto4x", bool(hatching.AUTO_5X_EGG))
+
+    -- Webhook extras and activity notifications
+    set("webhook", "showPetStats", bool(webhook.SHOW_PET_STATS))
+    set("webhook", "rareEggNotify", bool(webhook.RARE_EGG_NOTIFY))
+    set("activity", "enabled", bool(webhook.ACTIVITY_NOTIFICATIONS))
+    set("activity", "webhookURL", str(webhook.ACTIVITY_WEBHOOK))
+
+    -- Event board
+    set("event", "autoAddEvent", bool(misc.USE_BOOST_CRYSTAL))
+    if type(misc.EVENTS_TO_LOOK) == "table" and #misc.EVENTS_TO_LOOK > 0 then set("event", "selectedEvents", misc.EVENTS_TO_LOOK) end
+
+    -- Daily streak and mystery boxes
+    set("auto", "dailyStreak", bool(misc.DAILY_STREAK))
+    set("auto", "autoForfeit", bool(misc.FORFEIT_STREAK))
+    set("auto", "autoOpenBox", bool(misc.OPEN_MYSTERY_BOXES))
+    set("auto", "selectedBoxes", list(misc.MYSTERY_BOXES_TO_OPEN))
+    set("auto", "boxBatch", num(misc.MYSTERY_BOX_BATCH))
+    set("auto", "boxDelay", num(misc.MYSTERY_BOX_DELAY))
+    set("auto", "autoCondenseBoxes", bool(misc.CONDENSE_MYSTERY_BOX))
+    set("auto", "condenserReserve", num(misc.CONDENSER_KEEP_GEMS))
+
+    -- Fishing extras
+    set("fishing", "autoEquipBestRod", bool(misc.FISH_EQUIP_BEST_ROD))
+    set("fishing", "autoClaimIndex", bool(misc.FISH_CLAIM_INDEX))
+    set("fishing", "autoProgress", bool(misc.FISH_BEST_ISLAND))
+    set("fishing", "indexSweep", bool(misc.FISH_INDEX_SWEEP))
+    set("fishing", "instantReel", bool(misc.FISH_INSTANT_REEL))
+
+    -- Minigames and intro
+    set("minigames", "autoCartEscape", bool(minigame.CART_ESCAPE))
+    set("minigames", "cartDifficulty", str(minigame.CART_DIFFICULTY))
+    set("intro", "enabled", bool(misc.SKIP_INTRO))
 
     print("[@qtrzip] Applied getgenv().bgsiSettings")
 end
@@ -14937,7 +14984,7 @@ end
                 local settings=getgenv().HubSettings
                 settings[options.SettingsKey]=type(settings[options.SettingsKey])=="table" and settings[options.SettingsKey] or {}
                 local config=settings[options.SettingsKey]
-                local values,known={},{}
+                local values,known,byName={},{},{}
                 local function add(entry)
                     local item=type(entry)=="table" and (entry.Product and entry or entry.Item) or nil
                     local product=type(item)=="table" and item.Product or nil
@@ -14945,15 +14992,23 @@ end
                     local id=productId(product)
                     if known[id] then return end
                     known[id]=true
-                    values[#values+1]={Title=nameOf(product),Value=id}
+                    local title=nameOf(product)
+                    values[#values+1]={Title=title,Value=id}
+                    local nameKey=tostring(title):lower()
+                    byName[nameKey]=byName[nameKey] or {}
+                    table.insert(byName[nameKey],id)
                 end
                 for _,entry in ipairs(definition and definition.PermanentItems or {}) do add(entry) end
                 for _,entry in ipairs(definition and definition.RandomItems or {}) do add(entry) end
+                -- Accepts saved item IDs or display names (from getgenv().bgsiSettings).
                 local function selected(value)
                     local result,seen={},{}
                     for k,item in pairs(type(value)=="table" and value or {}) do
                         local id=type(k)=="string" and item==true and k or item
-                        if known[id] and not seen[id] then seen[id]=true;table.insert(result,id) end
+                        local ids=known[id] and {id} or (type(id)=="string" and byName[id:lower()]) or {}
+                        for _,match in ipairs(ids) do
+                            if not seen[match] then seen[match]=true;table.insert(result,match) end
+                        end
                     end
                     return result
                 end
