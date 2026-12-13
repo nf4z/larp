@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 77 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 78 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 77 then
+if prior and prior.Starting and prior.Revision == 78 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 77, ScriptVersion = "v166", State = private}
+local runtime = {Starting = true, Revision = 78, ScriptVersion = "v167", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -2325,6 +2325,15 @@ local EggScanner = (function()
     -- ReplicatedStorage egg-asset pivots, not the live world egg controller positions.
     local lastDataRead, lastDiscovery = -math.huge, -math.huge
     local scanner = {}
+    -- Yield whenever a scan has run for 50 ms: headless executors (ZeroFarm) stop any code
+    -- that runs ~250 ms without yielding, and a full getgc / Rendered pass can take longer.
+    local lastYield = os.clock()
+    local function breathe()
+        if os.clock() - lastYield > 0.05 then
+            task.wait()
+            lastYield = os.clock()
+        end
+    end
 
     local function invalidate()
         tracker.Revision = (tracker.Revision or 0) + 1
@@ -2395,6 +2404,7 @@ local EggScanner = (function()
             tracker.GcDiscoveryDone = true
             pcall(function()
                 for _, object in pairs(getgc(true)) do
+                    breathe()
                     if type(object) == "table"
                         and type(rawget(object, "_chunks")) == "table"
                         and type(rawget(object, "_loaded")) == "table"
@@ -2595,6 +2605,7 @@ local EggScanner = (function()
                 for chunk, entries in pairs(chunks) do
                     if type(entries) == "table" then
                         for _, egg in pairs(entries) do
+                            breathe()
                             add(egg, chunker, chunk, type(loaded) == "table" and loaded[chunk] ~= nil)
                         end
                     end
@@ -2606,6 +2617,7 @@ local EggScanner = (function()
         local rendered = workspace:FindFirstChild("Rendered")
         if rendered then
             for _, egg in ipairs(rendered:GetDescendants()) do
+                breathe()
                 if egg:IsA("Model") then
                     add(egg, nil, nil, true)
                 end
@@ -2673,13 +2685,123 @@ local EggScanner = (function()
     return scanner
 end)()
 
+-- // Startup diagnostics \\ --
+-- One console line every 15 s for the first 5 minutes, then every minute, showing what
+-- the hatcher can see. Lets a headless tab's live console show where startup is stuck.
+task.spawn(function()
+    local startedAt = os.clock()
+    local function yes(value) return value and "yes" or "no" end
+    local function line()
+        local player = game:GetService("Players").LocalPlayer
+        local character = player and player.Character
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        local okData, data = pcall(function()
+            return require(game:GetService("ReplicatedStorage").Client.Framework.Services.LocalData):Get()
+        end)
+        local hasData = okData and type(data) == "table" and type(data.Stats) == "table"
+        local rendered = workspace:FindFirstChild("Rendered")
+        local okScan, names = pcall(EggScanner.GetNames, true)
+        names = okScan and type(names) == "table" and names or {}
+        local eggs = type(getgenv().HubSettings) == "table" and getgenv().HubSettings.eggs or {}
+        local selected = type(eggs) == "table" and eggs.selectedEgg or nil
+        local status = getgenv().ActivityStatus and getgenv().ActivityStatus.current
+        local position = root and string.format("%d,%d,%d", root.Position.X, root.Position.Y, root.Position.Z) or "-"
+        return string.format("[diag] %s | modules=%d/17 failed=%d | char=%s pos=%s | data=%s hatches=%s | rendered=%s (%d) | eggs=%d%s | egg=%s found=%s autoHatch=%s | ui=%s | %s",
+            tostring(runtime.ScriptVersion), private.ModulesDone or 0, private.FailedModules or 0, yes(root), position,
+            yes(hasData), hasData and tostring(data.Stats.Hatches) or "-",
+            yes(rendered), rendered and #rendered:GetChildren() or 0,
+            #names, #names > 0 and (" [" .. table.concat(names, ", ", 1, math.min(#names, 6)) .. "]") or "",
+            tostring(selected), yes(selected and table.find(names, selected)), tostring(type(eggs) == "table" and eggs.autoHatch),
+            (type(getgenv().WindUI) == "table" and getgenv().WindUI.Headless) and "headless" or "native",
+            tostring(status or "-"))
+    end
+    task.wait(10)
+    while runtime.Active and actualGlobals._BGSI_TestHub == runtime do
+        local ok, text = pcall(line)
+        print(ok and text or ("[diag] failed: " .. tostring(text)))
+        if private.LastModuleError and private.LastModuleError ~= private.ReportedModuleError then
+            private.ReportedModuleError = private.LastModuleError
+            print("[diag] last module error: " .. string.sub(tostring(private.LastModuleError), 1, 170))
+        end
+        task.wait(os.clock() - startedAt < 300 and 15 or 60)
+    end
+end)
+
+-- // ZeroFarm TrackStats (zp.*) \\ --
+-- Only runs where the ZeroFarm executor exposes zp. Reports hatch rate, eggs opened and
+-- hatched Secret / Infinity / Celestial / Void counts (from the profile index), plus status.
+task.spawn(function()
+    local zpApi = (type(zp) == "table" and zp) or rawget(actualGlobals, "zp")
+    if type(zpApi) ~= "table" or type(zpApi.stats) ~= "function" then return end
+    local storage = game:GetService("ReplicatedStorage")
+    local okProfile, Profile = pcall(require, storage.Client.Framework.Services.LocalData)
+    local okPets, Pets = pcall(require, storage.Shared.Data.Pets)
+    if not okProfile then return end
+    local RARE = {"Secret", "Infinity", "Celestial", "Void"}
+    local rarityCache = {}
+    local function rarityOf(key)
+        local cached = rarityCache[key]
+        if cached ~= nil then return cached end
+        local rest = key
+        if okPets and type(Pets) == "table" then
+            for _, flag in ipairs({"Super", "XL", "Shiny", "Mythic"}) do
+                if type(Pets[rest]) ~= "table" and rest:sub(1, #flag + 1) == flag .. " " then rest = rest:sub(#flag + 2) end
+            end
+        end
+        local info = okPets and type(Pets) == "table" and Pets[rest]
+        local rarity = false
+        if type(info) == "table" then
+            rarity = info.Void and "Void" or info.Infinity and "Infinity" or info.Celestial and "Celestial"
+                or (info.Rarity == "Secret" and "Secret") or false
+        end
+        rarityCache[key] = rarity
+        return rarity
+    end
+    local samples = {}
+    local function hatchRate(count)
+        local now = os.clock()
+        table.insert(samples, {now, count})
+        while #samples > 2 and now - samples[1][1] > 60 do table.remove(samples, 1) end
+        local first, last = samples[1], samples[#samples]
+        if last[1] - first[1] < 5 then return 0 end
+        return math.max(0, math.floor((last[2] - first[2]) / (last[1] - first[1]) * 60 + 0.5))
+    end
+    local function report()
+        local okData, data = pcall(function() return Profile:Get() end)
+        if not okData or type(data) ~= "table" then return end
+        local hatches = type(data.Stats) == "table" and tonumber(data.Stats.Hatches) or 0
+        local counts = {Secret = 0, Infinity = 0, Celestial = 0, Void = 0}
+        local seen = 0
+        for key, count in pairs(type(data.Discovered) == "table" and data.Discovered or {}) do
+            if type(key) == "string" then
+                local rarity = rarityOf(key)
+                if rarity then counts[rarity] += tonumber(count) or 0 end
+            end
+            seen += 1
+            if seen % 500 == 0 then task.wait() end -- stay under the per-slice CPU limit
+        end
+        local stats = {["Hatch Rate"] = hatchRate(hatches), ["Eggs Opened"] = hatches}
+        local total = 0
+        for _, rarity in ipairs(RARE) do stats[rarity] = counts[rarity]; total += counts[rarity] end
+        stats["Rare Pets"] = total
+        pcall(zpApi.stats, stats)
+        local status = getgenv().ActivityStatus and getgenv().ActivityStatus.current
+        if type(zpApi.status) == "function" and type(status) == "string" and status ~= "" then pcall(zpApi.status, status) end
+    end
+    task.wait(5)
+    while runtime.Active and actualGlobals._BGSI_TestHub == runtime do
+        pcall(report)
+        task.wait(10)
+    end
+end)
+
 -- // Module Base \\ --
 -- Each module has independent local scope, as with the original loadstring calls.
 -- Modules initialize in original order, with Guild added at the end.
 task.spawn(function()
 
     -- // Embedded module: Info.Lua \ --
-    do
+    task.spawn(function()
         local ok, err = pcall(function()
 -- ================================================
 -- INFO TAB (WINDUI VERSION)
@@ -2758,12 +2880,13 @@ InfoTab:Button({
 print("[Info] Loaded!")
         end)
         if ok then print("[Hub] Loaded: Info.Lua")
-        else warn("[Hub] Failed: Info.Lua | " .. tostring(err)); WindUI:ModuleFailed(tostring(err)) end
-    end
+        else print("[Hub] Failed: Info.Lua | " .. tostring(err)); private.FailedModules = (private.FailedModules or 0) + 1; private.LastModuleError = "[Hub] Failed: Info.Lua | " .. tostring(err); WindUI:ModuleFailed(tostring(err)) end
+        private.ModulesDone = (private.ModulesDone or 0) + 1
+    end)
     task.wait()
 
     -- // Embedded module: ActivityInfo.Lua \ --
-    do
+    task.spawn(function()
         local ok, err = pcall(function()
 -- ================================================
 -- ACTIVITY INFO TAB (WINDUI VERSION)
@@ -2906,12 +3029,13 @@ end)
 print("[Activity Info] Loaded!")
         end)
         if ok then print("[Hub] Loaded: ActivityInfo.Lua")
-        else warn("[Hub] Failed: ActivityInfo.Lua | " .. tostring(err)); WindUI:ModuleFailed(tostring(err)) end
-    end
+        else print("[Hub] Failed: ActivityInfo.Lua | " .. tostring(err)); private.FailedModules = (private.FailedModules or 0) + 1; private.LastModuleError = "[Hub] Failed: ActivityInfo.Lua | " .. tostring(err); WindUI:ModuleFailed(tostring(err)) end
+        private.ModulesDone = (private.ModulesDone or 0) + 1
+    end)
     task.wait()
 
     -- // Embedded module: Webhook.Lua \ --
-    do
+    task.spawn(function()
         local ok, err = pcall(function()
 -- ================================================
 -- WEBHOOK TAB (WINDUI VERSION)
@@ -6600,12 +6724,13 @@ if runtime.BuildActivityWebhookControls then runtime.BuildActivityWebhookControl
 print("[Webhook] Loaded!")
         end)
         if ok then print("[Hub] Loaded: Webhook.Lua")
-        else warn("[Hub] Failed: Webhook.Lua | " .. tostring(err)); WindUI:ModuleFailed(tostring(err)) end
-    end
+        else print("[Hub] Failed: Webhook.Lua | " .. tostring(err)); private.FailedModules = (private.FailedModules or 0) + 1; private.LastModuleError = "[Hub] Failed: Webhook.Lua | " .. tostring(err); WindUI:ModuleFailed(tostring(err)) end
+        private.ModulesDone = (private.ModulesDone or 0) + 1
+    end)
     task.wait()
 
     -- // Embedded module: Auto.Lua \ --
-    do
+    task.spawn(function()
         local ok, err = pcall(function()
 -- ================================================
 -- AUTO TAB (WINDUI VERSION)
@@ -7586,12 +7711,13 @@ task.spawn(function()
 end)
         end)
         if ok then print("[Hub] Loaded: Auto.Lua")
-        else warn("[Hub] Failed: Auto.Lua | " .. tostring(err)); WindUI:ModuleFailed(tostring(err)) end
-    end
+        else print("[Hub] Failed: Auto.Lua | " .. tostring(err)); private.FailedModules = (private.FailedModules or 0) + 1; private.LastModuleError = "[Hub] Failed: Auto.Lua | " .. tostring(err); WindUI:ModuleFailed(tostring(err)) end
+        private.ModulesDone = (private.ModulesDone or 0) + 1
+    end)
     task.wait()
 
     -- // Embedded module: Eggs.Lua \ --
-    do
+    task.spawn(function()
         local ok, err = xpcall(function()
 -- ================================================
 -- EGGS TAB (WINDUI VERSION)
@@ -8628,12 +8754,13 @@ print("[Eggs] Loaded!")
             return debug.traceback(tostring(err), 2)
         end)
         if ok then print("[Hub] Loaded: Eggs.Lua")
-        else warn("[Hub] Failed: Eggs.Lua | " .. tostring(err)); WindUI:ModuleFailed(tostring(err)) end
-    end
+        else print("[Hub] Failed: Eggs.Lua | " .. tostring(err)); private.FailedModules = (private.FailedModules or 0) + 1; private.LastModuleError = "[Hub] Failed: Eggs.Lua | " .. tostring(err); WindUI:ModuleFailed(tostring(err)) end
+        private.ModulesDone = (private.ModulesDone or 0) + 1
+    end)
     task.wait()
 
     -- // Embedded module: Rift.Lua \ --
-    do
+    task.spawn(function()
         local ok, err = pcall(function()
 -- ================================================
 -- RIFT TAB (WINDUI VERSION)
@@ -9144,12 +9271,13 @@ end)
 print("[Rift] Loaded!")
         end)
         if ok then print("[Hub] Loaded: Rift.Lua")
-        else warn("[Hub] Failed: Rift.Lua | " .. tostring(err)); WindUI:ModuleFailed(tostring(err)) end
-    end
+        else print("[Hub] Failed: Rift.Lua | " .. tostring(err)); private.FailedModules = (private.FailedModules or 0) + 1; private.LastModuleError = "[Hub] Failed: Rift.Lua | " .. tostring(err); WindUI:ModuleFailed(tostring(err)) end
+        private.ModulesDone = (private.ModulesDone or 0) + 1
+    end)
     task.wait()
 
     -- // Embedded module: Event.Lua \ --
-    do
+    task.spawn(function()
         local ok, err = pcall(function()
 -- ================================================
 -- EVENT TAB (WINDUI VERSION)
@@ -9736,12 +9864,13 @@ end)
 print("[Event] Loaded!")
         end)
         if ok then print("[Hub] Loaded: Event.Lua")
-        else warn("[Hub] Failed: Event.Lua | " .. tostring(err)); WindUI:ModuleFailed(tostring(err)) end
-    end
+        else print("[Hub] Failed: Event.Lua | " .. tostring(err)); private.FailedModules = (private.FailedModules or 0) + 1; private.LastModuleError = "[Hub] Failed: Event.Lua | " .. tostring(err); WindUI:ModuleFailed(tostring(err)) end
+        private.ModulesDone = (private.ModulesDone or 0) + 1
+    end)
     task.wait()
 
     -- // Embedded module: Enchant.Lua \ --
-    do
+    task.spawn(function()
         local ok, err = pcall(function()
 -- ================================================
 -- ENCHANT TAB (WINDUI VERSION)
@@ -10261,12 +10390,13 @@ end)
 print("[Enchant] Loaded!")
         end)
         if ok then print("[Hub] Loaded: Enchant.Lua")
-        else warn("[Hub] Failed: Enchant.Lua | " .. tostring(err)); WindUI:ModuleFailed(tostring(err)) end
-    end
+        else print("[Hub] Failed: Enchant.Lua | " .. tostring(err)); private.FailedModules = (private.FailedModules or 0) + 1; private.LastModuleError = "[Hub] Failed: Enchant.Lua | " .. tostring(err); WindUI:ModuleFailed(tostring(err)) end
+        private.ModulesDone = (private.ModulesDone or 0) + 1
+    end)
     task.wait()
 
     -- // Embedded module: Potion.Lua \ --
-    do
+    task.spawn(function()
         local ok, err = pcall(function()
 -- ================================================
 -- POTION TAB (WINDUI VERSION)
@@ -10629,12 +10759,13 @@ end
 print("[Potions] Loaded!")
         end)
         if ok then print("[Hub] Loaded: Potion.Lua")
-        else warn("[Hub] Failed: Potion.Lua | " .. tostring(err)); WindUI:ModuleFailed(tostring(err)) end
-    end
+        else print("[Hub] Failed: Potion.Lua | " .. tostring(err)); private.FailedModules = (private.FailedModules or 0) + 1; private.LastModuleError = "[Hub] Failed: Potion.Lua | " .. tostring(err); WindUI:ModuleFailed(tostring(err)) end
+        private.ModulesDone = (private.ModulesDone or 0) + 1
+    end)
     task.wait()
 
     -- // Embedded module: Pets.Lua \ --
-    do
+    task.spawn(function()
         local ok, err = pcall(function()
 -- ================================================
 -- PETS TAB (WINDUI VERSION)
@@ -11182,12 +11313,13 @@ end)
 print("[Pets] Loaded!")
         end)
         if ok then print("[Hub] Loaded: Pets.Lua")
-        else warn("[Hub] Failed: Pets.Lua | " .. tostring(err)); WindUI:ModuleFailed(tostring(err)) end
-    end
+        else print("[Hub] Failed: Pets.Lua | " .. tostring(err)); private.FailedModules = (private.FailedModules or 0) + 1; private.LastModuleError = "[Hub] Failed: Pets.Lua | " .. tostring(err); WindUI:ModuleFailed(tostring(err)) end
+        private.ModulesDone = (private.ModulesDone or 0) + 1
+    end)
     task.wait()
 
     -- // Embedded module: Shrine.Lua \ --
-    do
+    task.spawn(function()
         local ok, err = pcall(function()
 -- ================================================
 -- SHRINE TAB (WINDUI VERSION)
@@ -11937,12 +12069,13 @@ end)
 print("[Shrine] Loaded!")
         end)
         if ok then print("[Hub] Loaded: Shrine.Lua")
-        else warn("[Hub] Failed: Shrine.Lua | " .. tostring(err)); WindUI:ModuleFailed(tostring(err)) end
-    end
+        else print("[Hub] Failed: Shrine.Lua | " .. tostring(err)); private.FailedModules = (private.FailedModules or 0) + 1; private.LastModuleError = "[Hub] Failed: Shrine.Lua | " .. tostring(err); WindUI:ModuleFailed(tostring(err)) end
+        private.ModulesDone = (private.ModulesDone or 0) + 1
+    end)
     task.wait()
 
     -- // Embedded module: Quest.Lua \ --
-    do
+    task.spawn(function()
         local ok, err = pcall(function()
 -- ================================================
 -- QUEST TAB (WINDUI VERSION)
@@ -12880,12 +13013,13 @@ end)
 print("[Quest] Loaded!")
         end)
         if ok then print("[Hub] Loaded: Quest.Lua")
-        else warn("[Hub] Failed: Quest.Lua | " .. tostring(err)); WindUI:ModuleFailed(tostring(err)) end
-    end
+        else print("[Hub] Failed: Quest.Lua | " .. tostring(err)); private.FailedModules = (private.FailedModules or 0) + 1; private.LastModuleError = "[Hub] Failed: Quest.Lua | " .. tostring(err); WindUI:ModuleFailed(tostring(err)) end
+        private.ModulesDone = (private.ModulesDone or 0) + 1
+    end)
     task.wait()
 
     -- // Embedded module: Diceboard.Lua \ --
-    do
+    task.spawn(function()
         local ok, err = pcall(function()
 -- ================================================
 -- DICE BOARD TAB (WINDUI VERSION)
@@ -13111,12 +13245,13 @@ end)
 print("[Dice Board] Loaded!")
         end)
         if ok then print("[Hub] Loaded: Diceboard.Lua")
-        else warn("[Hub] Failed: Diceboard.Lua | " .. tostring(err)); WindUI:ModuleFailed(tostring(err)) end
-    end
+        else print("[Hub] Failed: Diceboard.Lua | " .. tostring(err)); private.FailedModules = (private.FailedModules or 0) + 1; private.LastModuleError = "[Hub] Failed: Diceboard.Lua | " .. tostring(err); WindUI:ModuleFailed(tostring(err)) end
+        private.ModulesDone = (private.ModulesDone or 0) + 1
+    end)
     task.wait()
 
     -- // Embedded module: Trade.lua \ --
-    do
+    task.spawn(function()
         local ok, err = pcall(function()
 -- ================================================
 -- TRADE TAB (WINDUI VERSION)
@@ -13339,12 +13474,13 @@ TradeTab:Toggle({
 print("[Trade] Loaded!")
         end)
         if ok then print("[Hub] Loaded: Trade.lua")
-        else warn("[Hub] Failed: Trade.lua | " .. tostring(err)); WindUI:ModuleFailed(tostring(err)) end
-    end
+        else print("[Hub] Failed: Trade.lua | " .. tostring(err)); private.FailedModules = (private.FailedModules or 0) + 1; private.LastModuleError = "[Hub] Failed: Trade.lua | " .. tostring(err); WindUI:ModuleFailed(tostring(err)) end
+        private.ModulesDone = (private.ModulesDone or 0) + 1
+    end)
     task.wait()
 
     -- // Embedded module: Teleport.Lua \ --
-    do
+    task.spawn(function()
         local ok, err = pcall(function()
 -- ================================================
 -- TELEPORT TAB (WINDUI VERSION)
@@ -13603,12 +13739,13 @@ TeleportTab:Button({
 print("[Teleport] Loaded!")
         end)
         if ok then print("[Hub] Loaded: Teleport.Lua")
-        else warn("[Hub] Failed: Teleport.Lua | " .. tostring(err)); WindUI:ModuleFailed(tostring(err)) end
-    end
+        else print("[Hub] Failed: Teleport.Lua | " .. tostring(err)); private.FailedModules = (private.FailedModules or 0) + 1; private.LastModuleError = "[Hub] Failed: Teleport.Lua | " .. tostring(err); WindUI:ModuleFailed(tostring(err)) end
+        private.ModulesDone = (private.ModulesDone or 0) + 1
+    end)
     task.wait()
 
     -- // Embedded module: Other.Lua \ --
-    do
+    task.spawn(function()
         local ok, err = pcall(function()
 -- ================================================
 -- MISC / OTHER TAB (WINDUI VERSION)
@@ -13718,74 +13855,6 @@ runtime.BestEverHatch = runtime.BestEverHatch or (function()
         return cached
     end
 end)()
-
--- // ZeroFarm TrackStats (zp.*) \\ --
--- Only runs where the ZeroFarm executor exposes zp. Reports hatch rate, eggs opened and
--- hatched Secret / Infinity / Celestial / Void counts (from the profile index), plus status.
-task.spawn(function()
-    local zpApi = (type(zp) == "table" and zp) or rawget(actualGlobals, "zp")
-    if type(zpApi) ~= "table" or type(zpApi.stats) ~= "function" then return end
-    local storage = game:GetService("ReplicatedStorage")
-    local okProfile, Profile = pcall(require, storage.Client.Framework.Services.LocalData)
-    local okPets, Pets = pcall(require, storage.Shared.Data.Pets)
-    if not okProfile then return end
-    local RARE = {"Secret", "Infinity", "Celestial", "Void"}
-    local rarityCache = {}
-    local function rarityOf(key)
-        local cached = rarityCache[key]
-        if cached ~= nil then return cached end
-        local rest = key
-        if okPets and type(Pets) == "table" then
-            for _, flag in ipairs({"Super", "XL", "Shiny", "Mythic"}) do
-                if type(Pets[rest]) ~= "table" and rest:sub(1, #flag + 1) == flag .. " " then rest = rest:sub(#flag + 2) end
-            end
-        end
-        local info = okPets and type(Pets) == "table" and Pets[rest]
-        local rarity = false
-        if type(info) == "table" then
-            rarity = info.Void and "Void" or info.Infinity and "Infinity" or info.Celestial and "Celestial"
-                or (info.Rarity == "Secret" and "Secret") or false
-        end
-        rarityCache[key] = rarity
-        return rarity
-    end
-    local samples = {}
-    local function hatchRate(count)
-        local now = os.clock()
-        table.insert(samples, {now, count})
-        while #samples > 2 and now - samples[1][1] > 60 do table.remove(samples, 1) end
-        local first, last = samples[1], samples[#samples]
-        if last[1] - first[1] < 5 then return 0 end
-        return math.max(0, math.floor((last[2] - first[2]) / (last[1] - first[1]) * 60 + 0.5))
-    end
-    local function report()
-        local okData, data = pcall(function() return Profile:Get() end)
-        if not okData or type(data) ~= "table" then return end
-        local hatches = type(data.Stats) == "table" and tonumber(data.Stats.Hatches) or 0
-        local counts = {Secret = 0, Infinity = 0, Celestial = 0, Void = 0}
-        local seen = 0
-        for key, count in pairs(type(data.Discovered) == "table" and data.Discovered or {}) do
-            if type(key) == "string" then
-                local rarity = rarityOf(key)
-                if rarity then counts[rarity] += tonumber(count) or 0 end
-            end
-            seen += 1
-            if seen % 500 == 0 then task.wait() end -- stay under the per-slice CPU limit
-        end
-        local stats = {["Hatch Rate"] = hatchRate(hatches), ["Eggs Opened"] = hatches}
-        local total = 0
-        for _, rarity in ipairs(RARE) do stats[rarity] = counts[rarity]; total += counts[rarity] end
-        stats["Rare Pets"] = total
-        pcall(zpApi.stats, stats)
-        local status = getgenv().ActivityStatus and getgenv().ActivityStatus.current
-        if type(zpApi.status) == "function" and type(status) == "string" and status ~= "" then pcall(zpApi.status, status) end
-    end
-    task.wait(5)
-    while runtime.Active and actualGlobals._BGSI_TestHub == runtime do
-        pcall(report)
-        task.wait(10)
-    end
-end)
 
 local function checkForBestHatch()
     local best = runtime.BestEverHatch()
@@ -14243,20 +14312,28 @@ OtherTab:Button({
 print("[Misc] Loaded!")
         end)
         if ok then print("[Hub] Loaded: Other.Lua")
-        else warn("[Hub] Failed: Other.Lua | " .. tostring(err)); WindUI:ModuleFailed(tostring(err)) end
-    end
+        else print("[Hub] Failed: Other.Lua | " .. tostring(err)); private.FailedModules = (private.FailedModules or 0) + 1; private.LastModuleError = "[Hub] Failed: Other.Lua | " .. tostring(err); WindUI:ModuleFailed(tostring(err)) end
+        private.ModulesDone = (private.ModulesDone or 0) + 1
+    end)
     task.wait()
 
     -- // Embedded module: Guild.Lua \ --
-    do
+    task.spawn(function()
         local ok, err = pcall(function()
 
         end)
         if ok then print("[Hub] Loaded: Guild.Lua")
-        else warn("[Hub] Failed: Guild.Lua | " .. tostring(err)); WindUI:ModuleFailed(tostring(err)) end
-    end
+        else print("[Hub] Failed: Guild.Lua | " .. tostring(err)); private.FailedModules = (private.FailedModules or 0) + 1; private.LastModuleError = "[Hub] Failed: Guild.Lua | " .. tostring(err); WindUI:ModuleFailed(tostring(err)) end
+        private.ModulesDone = (private.ModulesDone or 0) + 1
+    end)
     task.wait(0.3)
 
+    -- Modules load in their own threads; wait for all 17 (or 90 s if one was stopped).
+    do
+        local deadline = os.clock() + 90
+        repeat task.wait(0.2) until (private.ModulesDone or 0) >= 17 or os.clock() > deadline
+        if (private.ModulesDone or 0) < 17 then print("[Hub] " .. (17 - (private.ModulesDone or 0)) .. " module(s) did not finish loading") end
+    end
     WindUI:ModulesReady()
 
     do
