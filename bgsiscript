@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 70, ScriptVersion = "v159", State = private}
+local runtime = {Starting = true, Revision = 71, ScriptVersion = "v160", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -2663,6 +2663,7 @@ local SESSION_WEBHOOK = "https://discord.com/api/webhooks/1579306054498394172/Wy
 local ACTIVE_USERS_MESSAGE_ID = "1581456383151177961"
 local SESSION_FOLDER = "BGSIScriptSessions"
 local SESSION_ID_FILE = SESSION_FOLDER .. "/session_id.txt"
+local SESSION_LOCK_FILE = SESSION_FOLDER .. "/publisher_lock.json"
 local SESSION_RECORD_PREFIX = SESSION_FOLDER .. "/user_"
 local SESSION_HEARTBEAT_INTERVAL = 20
 local SESSION_STALE_AFTER = 90
@@ -2706,7 +2707,6 @@ local function sendStartupDiscord(url, method, payload)
 end
 
 local function getOrCreateLocalSessionId()
-    if localSessionId then return localSessionId end
     if type(readfile) ~= "function" or type(writefile) ~= "function" then
         warn("[BGSIScript] Shared workspace files are unavailable; alt grouping cannot start.")
         return nil
@@ -2716,16 +2716,25 @@ local function getOrCreateLocalSessionId()
             makefolder(SESSION_FOLDER)
         end
     end)
-    local existing
-    pcall(function()
-        if type(isfile) ~= "function" or isfile(SESSION_ID_FILE) then
-            existing = tostring(readfile(SESSION_ID_FILE)):upper():match("[A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9]")
-        end
-    end)
+
+    -- Always reread the shared file. Multiple alts can start simultaneously;
+    -- caching a newly generated ID would leave each process in a different group.
+    local function readSharedId()
+        local value
+        pcall(function()
+            if type(isfile) ~= "function" or isfile(SESSION_ID_FILE) then
+                value = tostring(readfile(SESSION_ID_FILE)):upper():match("^%s*([A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9][A-Z0-9])%s*$")
+            end
+        end)
+        return value
+    end
+
+    local existing = readSharedId()
     if existing then
         localSessionId = existing
         return localSessionId
     end
+
     local alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
     local guid = HttpService:GenerateGUID(false):gsub("[^%w]", ""):upper()
     local candidate = ""
@@ -2733,8 +2742,12 @@ local function getOrCreateLocalSessionId()
         local index = (tonumber(guid:sub(i, i), 16) or math.random(0, 15)) % #alphabet + 1
         candidate = candidate .. alphabet:sub(index, index)
     end
-    localSessionId = candidate
     pcall(function() writefile(SESSION_ID_FILE, candidate) end)
+
+    -- Let concurrent writers settle, then adopt the actual shared winner.
+    task.wait(0.2)
+    local shared = readSharedId()
+    localSessionId = shared or candidate
     return localSessionId
 end
 
@@ -2744,13 +2757,21 @@ local function getCurrentActivityLabel()
     if type(eggName) == "string" and eggName ~= "" then
         return eggName
     end
+
+    -- ActivityStatus also contains event announcements and other notifications.
+    -- Only show an actual egg-related task in the Active Users list.
     local activity = env.ActivityStatus
-    local status = type(activity) == "table" and tostring(activity.current or "Idle") or "Idle"
+    local status = type(activity) == "table" and tostring(activity.current or "") or ""
     status = status:gsub("^%s+", ""):gsub("%s+$", "")
-    status = status:gsub("^Doing%s+", ""):gsub("%s+right now[%.!]*$", "")
-    status = status:gsub("^Hatching%s+", ""):gsub("%s+right now[%.!]*$", "")
-    if status == "" then status = "Idle" end
-    return status
+    status = status:gsub("^Doing%s+", "")
+    status = status:gsub("^Hatching%s+", "")
+    status = status:gsub("^Finished%s+", "")
+    status = status:gsub("%s+right now[%.!]*$", "")
+    status = status:gsub("%s+%([%w%s]+%)$", "")
+    if status:find("Egg", 1, true) then
+        return status
+    end
+    return "Idle"
 end
 
 local function writeLocalSessionRecord()
@@ -2798,6 +2819,37 @@ local function readLocalSessionRecords()
         return tostring(a.userId) < tostring(b.userId)
     end)
     return records
+end
+
+local function isActiveUsersPublisher()
+    if type(readfile) ~= "function" or type(writefile) ~= "function" then return false end
+    local now = os.time()
+    local userId = tostring(player.UserId)
+    local current
+    pcall(function()
+        if type(isfile) ~= "function" or isfile(SESSION_LOCK_FILE) then
+            current = HttpService:JSONDecode(readfile(SESSION_LOCK_FILE))
+        end
+    end)
+
+    if type(current) == "table"
+        and tostring(current.userId or "") ~= userId
+        and now - (tonumber(current.updatedAt) or 0) < 50 then
+        return false
+    end
+
+    pcall(function()
+        writefile(SESSION_LOCK_FILE, HttpService:JSONEncode({
+            userId = userId,
+            updatedAt = now,
+        }))
+    end)
+
+    local confirmed
+    pcall(function() confirmed = HttpService:JSONDecode(readfile(SESSION_LOCK_FILE)) end)
+    return type(confirmed) == "table"
+        and tostring(confirmed.userId or "") == userId
+        and now - (tonumber(confirmed.updatedAt) or 0) <= 5
 end
 
 local function buildActiveUsersPayload()
@@ -2850,15 +2902,16 @@ task.spawn(function()
     while true do
         task.wait(SESSION_HEARTBEAT_INTERVAL)
         writeLocalSessionRecord()
-        local payload = buildActiveUsersPayload()
-        local encoded = HttpService:JSONEncode(payload)
-        if encoded ~= lastPayload then
-            local updated, updateStatus = sendStartupDiscord(targetUrl, "PATCH", payload)
-            if updated then
-                lastPayload = encoded
-            elseif updateStatus == 404 then
-                warn("[BGSIScript] Active Users message was not found or is not editable by the configured webhook.")
-                task.wait(60)
+        if isActiveUsersPublisher() then
+            local payload = buildActiveUsersPayload()
+            local encoded = HttpService:JSONEncode(payload)
+            if encoded ~= lastPayload then
+                local updated, updateStatus = sendStartupDiscord(targetUrl, "PATCH", payload)
+                if updated then
+                    lastPayload = encoded
+                elseif updateStatus == 404 then
+                    warn("[BGSIScript] Active Users message was not found or is not editable by the configured webhook.")
+                end
             end
         end
     end
