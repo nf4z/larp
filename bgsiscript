@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 76 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 77 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 76 then
+if prior and prior.Starting and prior.Revision == 77 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 76, ScriptVersion = "v165", State = private}
+local runtime = {Starting = true, Revision = 77, ScriptVersion = "v166", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -2417,6 +2417,12 @@ local EggScanner = (function()
         -- Hatchability is determined only by the hardcoded permanent-egg allowlist.
     end
 
+    -- Permanent eggs plus any egg in Shared.Data.Eggs (event eggs such as Northern Egg).
+    -- Placeholders are still rejected by validEgg's live-controller and Coming Soon checks.
+    local function knownEgg(name)
+        return permanentEggNames[name] == true or type(eggData[name]) == "table"
+    end
+
     local function displayName(egg)
         if typeof(egg) == "Instance" then return egg.Name end
         if type(egg) == "table" then
@@ -2458,7 +2464,7 @@ local EggScanner = (function()
         if name == "Egg" or name == "ShadowEgg" or name == "CelestialEgg"
             or lower:find("^4x") or lower:find("4x luck", 1, true)
             or (lower == name and name:find("%-egg$")) then return false end
-        if permanentEggNames[name] ~= true then return false end
+        if not knownEgg(name) then return false end
 
         -- In the supplied game file, live egg controllers are Models with direct
         -- Root and Prompt parts. Decorative Common Egg clones in Rendered.Generic
@@ -2616,7 +2622,8 @@ local EggScanner = (function()
         if type(name) ~= "string" then return false end
         name = name:match("^%s*(.-)%s*$")
         if name == "" or name:lower() == "coming soon" then return false end
-        return permanentEggNames[name] == true
+        readEggData()
+        return knownEgg(name)
     end
 
     function scanner.Get(name, force)
@@ -8018,10 +8025,13 @@ EggsTab:Section({ Title = "------- Hatch Selected Egg -------" })
 
 -- Initial scan
 scanAndDiscoverEggs()
-local initialEggNames = getAllEggNames()
-if not table.find(initialEggNames, selectedEgg) then
-    selectedEgg = initialEggNames[1] or ""
+local initialEggNames = EggScanner.GetNames(true)
+-- Keep a configured egg (saved setting or bgsiSettings EGG) even before it has rendered;
+-- the load-time scan below keeps looking for it. Only fall back when nothing was chosen.
+if selectedEgg == "" or (not table.find(initialEggNames, selectedEgg) and not EggScanner.IsHatchable(selectedEgg)) then
+    selectedEgg = initialEggNames[1] or selectedEgg
 end
+if selectedEgg ~= "" and not table.find(initialEggNames, selectedEgg) then table.insert(initialEggNames, selectedEgg) end
 
 -- Create dropdown ONCE
 local eggDropdown = EggsTab:Dropdown({
@@ -8040,6 +8050,30 @@ local eggListParagraph = EggsTab:Paragraph({
     Title = "Egg List",
     Desc = #initialEggNames .. " eggs found. Rescan after new eggs load.",
 })
+
+-- Scan for eggs as soon as the script loads: force a fresh scan right away, then keep
+-- rescanning every half second (eggs render as chunks stream in) until the selected egg
+-- is found or 60 seconds pass. Refreshes the dropdown and egg list as eggs appear.
+task.spawn(function()
+    local deadline, lastCount = os.clock() + 60, -1
+    while os.clock() < deadline do
+        local names = EggScanner.GetNames(true)
+        local found = selectedEgg ~= "" and table.find(names, selectedEgg) ~= nil
+        if #names ~= lastCount or found then
+            lastCount = #names
+            local values = table.clone(names)
+            if selectedEgg ~= "" and not found then table.insert(values, selectedEgg) end
+            pcall(function() eggDropdown:Refresh(values); eggDropdown:Select(selectedEgg, true) end)
+            pcall(function() eggListParagraph:SetDesc(#names .. " eggs found" .. (found and "" or " (looking for " .. selectedEgg .. ")")) end)
+        end
+        if found then
+            print("[Eggs] Found " .. selectedEgg .. " (" .. #names .. " eggs scanned)")
+            return
+        end
+        task.wait(0.5)
+    end
+    warn("[Eggs] " .. tostring(selectedEgg) .. " not found after 60 s; it may be outside render range")
+end)
 
 EggsTab:Button({
     Title = "Re Scan The Egg Dropdown",
