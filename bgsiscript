@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 72 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 73 and prior.UI and prior.UI.Window and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 72 then
+if prior and prior.Starting and prior.Revision == 73 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 72, ScriptVersion = "v161", State = private}
+local runtime = {Starting = true, Revision = 73, ScriptVersion = "v162", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -758,6 +758,23 @@ local function applyBgsiSettings()
     set("christmas", "chest", bool(christmas.CLAIM_PEPPERMINT_CHEST))
     set("christmas", "upgrades", bool(christmas.AUTO_CHRISTMAS_UPGRADES))
     set("christmas", "gifts", bool(christmas.GRIND_HOUSES))
+    set("shrine", "autoIce", bool(christmas.ICE_SHRINE))
+    set("shrine", "iceEgg", str(christmas.ICE_SHRINE_SELECTED_EGG))
+    set("shrine", "iceReroll", bool(christmas.REROLL_ICE_SHRINE))
+    local iceBuff = christmas.REROLL_ICE_SHRINE_TILL_BUFF
+    if type(iceBuff) == "table" then iceBuff = iceBuff[1] end
+    set("shrine", "iceTargetBuff", str(iceBuff))
+    local icePotion = str(christmas.ICE_SHRINE_POTION)
+    if icePotion then
+        -- "Mythic" means the evolved (level 7) potion; "Mythic 6" picks a level.
+        local name, level = icePotion:match("^(.-)%s+(%d+)$")
+        name = name or icePotion
+        local canonical = ({lucky = "Lucky", luck = "Lucky", mythic = "Mythic", speed = "Speed",
+            coins = "Coins", coin = "Coins", tickets = "Tickets", ticket = "Tickets"})[name:lower()] or name
+        set("shrine", "icePotion", canonical .. " " .. (level or "7"))
+    end
+    local iceAmount = num(christmas.ICE_SHRINE_POTION_AMOUNT)
+    if iceAmount and iceAmount > 0 then set("shrine", "iceAmount", math.floor(iceAmount)) end
 
     print("[@qtrzip] Applied getgenv().bgsiSettings")
 end
@@ -11536,6 +11553,200 @@ ShrineTab:Toggle({
 })
 
 -- ======================================
+-- ICE SHRINE (Christmas event)
+-- ======================================
+-- Same flow as the Perm Shrine: donate potions until XPRequired, claim the buff for an egg,
+-- then reroll (one Shrine Ticket each) until the target buff. Remotes: DonateToIceShrine,
+-- ClaimIceShrineBuff, RerollIceShrine.
+local IceShrineInfo
+pcall(function() IceShrineInfo = require(ReplicatedStorage.Shared.Shrines.IceShrine) end)
+local ICE_XP_REQUIRED = IceShrineInfo and tonumber(IceShrineInfo.XPRequired) or 1000000
+local ICE_DURATION = IceShrineInfo and tonumber(IceShrineInfo.Duration) or 43200
+local ICE_EGGS = {"Santa Egg", "Starlight Egg", "Hollygala Egg", "Northern Egg", "4x Luck Northern Egg"}
+local iceEnabled = false
+local iceThread = nil
+local iceSelectedEgg = shrineSettings.iceEgg or "Northern Egg"
+local iceTargetBuff = shrineSettings.iceTargetBuff or "Infinity"
+local iceRerollEnabled = shrineSettings.iceReroll or false
+local iceSelectedPotion = shrineSettings.icePotion or "Mythic 7"
+local iceMaxAmount = tonumber(shrineSettings.iceAmount) or 400
+
+local function getIceShrineData()
+    local data = LocalData:Get()
+    return data and type(data.IceShrine) == "table" and data.IceShrine or nil
+end
+local function getIceShrineRemaining()
+    local shrine = getIceShrineData()
+    if shrine and shrine.Buff and tonumber(shrine.StartTime) then
+        return math.max(0, tonumber(shrine.StartTime) + ICE_DURATION - permNow())
+    end
+    return 0
+end
+local function icePotionXP(name, level)
+    for _, entry in ipairs(IceShrineInfo and IceShrineInfo.Potions or {}) do
+        local item = entry.Item
+        if item and item.Name == name and tonumber(item.Level) == level then return tonumber(entry.XP) end
+    end
+    return permPotionXP(name, level)
+end
+-- Donates up to iceMaxAmount, never more than owned or than the shrine still needs.
+local function donateIceShrine(potionName)
+    local name, level = tostring(potionName):match("^(.-)%s+(%d+)$")
+    level = tonumber(level) or 7
+    name = name or tostring(potionName)
+    local shrine = getIceShrineData()
+    local before = shrine and tonumber(shrine.XPOffered) or 0
+    local needed = ICE_XP_REQUIRED - before
+    if needed <= 0 then return true end
+    local owned = getOwnedAmount(LocalData:Get(), {Type = "Potion", Name = name, Level = level})
+    local amount = math.min(owned, iceMaxAmount, math.ceil(needed / math.max(1, icePotionXP(name, level))))
+    if amount <= 0 then return false, "no " .. potionName .. " potions left to donate" end
+    local good, result = pcall(function()
+        return RemoteFunction:InvokeServer("DonateToIceShrine", name, level, amount)
+    end)
+    task.wait(1)
+    shrine = getIceShrineData()
+    if good and result and shrine and (tonumber(shrine.XPOffered) or 0) > before then return true end
+    return false, "the shrine refused the donation"
+end
+
+ShrineTab:Section({ Title = "Ice Shrine" })
+local iceInfoParagraph = ShrineTab:Paragraph({ Title = "Current Buff: None", Desc = "Egg: None | XP: 0/1M" })
+task.spawn(function()
+    while isCurrentShrineGeneration() do
+        task.wait(10)
+        local shrine = getIceShrineData()
+        if shrine then
+            local remaining = getIceShrineRemaining()
+            local timeText = remaining > 0 and (" | " .. math.floor(remaining / 3600) .. "h " .. math.floor(remaining % 3600 / 60) .. "m") or ""
+            pcall(function()
+                iceInfoParagraph:SetTitle("Current Buff: " .. tostring(remaining > 0 and shrine.Buff or "None"))
+                iceInfoParagraph:SetDesc("Egg: " .. tostring(remaining > 0 and shrine.Egg or "None") .. " | XP: "
+                    .. tostring(math.min(tonumber(shrine.XPOffered) or 0, ICE_XP_REQUIRED)) .. "/1M" .. timeText)
+            end)
+        end
+    end
+end)
+
+local function saveIce(key, value)
+    shrineSettings[key] = value
+    getgenv().HubSettings.shrine = shrineSettings
+    saveHubSettings()
+end
+ShrineTab:Dropdown({
+    Title = "Donate Potion",
+    Desc = "Potion donated to fill the Ice Shrine. Only what you own is donated.",
+    Values = {"Lucky 6", "Speed 6", "Coins 6", "Mythic 6", "Tickets 6", "Lucky 7", "Speed 7", "Coins 7", "Mythic 7", "Tickets 7"},
+    Value = iceSelectedPotion,
+    Callback = function(v) iceSelectedPotion = v; saveIce("icePotion", v) end,
+})
+ShrineTab:Input({
+    Title = "Max Donation",
+    Desc = "Most potions donated at once.",
+    Value = tostring(iceMaxAmount),
+    Callback = function(v)
+        local n = tonumber(v)
+        if n and n > 0 then iceMaxAmount = math.floor(n); saveIce("iceAmount", iceMaxAmount) end
+    end,
+})
+ShrineTab:Dropdown({
+    Title = "Egg",
+    Values = ICE_EGGS,
+    Value = iceSelectedEgg,
+    Callback = function(v) iceSelectedEgg = v; saveIce("iceEgg", v) end,
+})
+ShrineTab:Dropdown({
+    Title = "Target Buff",
+    Values = {"Luck", "Secret", "Infinity", "Mythic", "Shiny"},
+    Value = iceTargetBuff,
+    Callback = function(v) iceTargetBuff = v; saveIce("iceTargetBuff", v) end,
+})
+ShrineTab:Toggle({
+    Title = "Reroll Until Target Buff",
+    Desc = "Uses Shrine Tickets until the target buff is rolled",
+    Value = iceRerollEnabled,
+    Callback = function(v) iceRerollEnabled = v; saveIce("iceReroll", v) end,
+})
+
+local function iceLoop()
+    local lastSaid, ticketNotified
+    local function say(text)
+        if text == lastSaid then return end
+        lastSaid = text
+        getgenv().ActivityStatus.current = text
+        getgenv().ActivityStatus.trigger = true
+    end
+    while iceEnabled and isCurrentShrineGeneration() do
+        local ok, err = pcall(function()
+            local shrine = getIceShrineData()
+            if not shrine then task.wait(5); return end
+            local remaining = getIceShrineRemaining()
+            local buff = shrine.Buff
+            if remaining > 0 and buff then
+                if iceRerollEnabled and buff ~= iceTargetBuff then
+                    if not hasShrineTicket() then
+                        if not ticketNotified then
+                            ticketNotified = true
+                            say("Ice Shrine: out of Shrine Tickets, keeping " .. tostring(buff))
+                        end
+                        task.wait(60)
+                        return
+                    end
+                    say("Ice Shrine: rerolling " .. tostring(buff) .. " for " .. iceTargetBuff)
+                    local startedAt = shrine.StartTime
+                    pcall(function() RemoteEvent:FireServer("RerollIceShrine") end)
+                    local deadline = tick() + 6
+                    repeat
+                        task.wait(0.25)
+                        local now = getIceShrineData()
+                    until not now or now.Buff ~= buff or now.StartTime ~= startedAt or tick() >= deadline
+                    task.wait(0.5)
+                    return
+                end
+                ticketNotified = false
+                say("Ice Shrine: " .. tostring(buff) .. " on " .. tostring(shrine.Egg) .. (buff == iceTargetBuff and " (target)" or ""))
+                task.wait(math.clamp(remaining + 2, 5, 60))
+                return
+            end
+            if (tonumber(shrine.XPOffered) or 0) < ICE_XP_REQUIRED then
+                say("Ice Shrine: donating " .. iceSelectedPotion)
+                local donated, reason = donateIceShrine(iceSelectedPotion)
+                if not donated then
+                    say("Ice Shrine: " .. tostring(reason))
+                    task.wait(60)
+                end
+                return
+            end
+            say("Ice Shrine: claiming for " .. iceSelectedEgg)
+            pcall(function() RemoteEvent:FireServer("ClaimIceShrineBuff", iceSelectedEgg) end)
+            local deadline = tick() + 6
+            repeat task.wait(0.25) until getIceShrineRemaining() > 0 or tick() >= deadline
+            if getIceShrineRemaining() <= 0 then
+                say("Ice Shrine: claim didn't go through, retrying")
+                task.wait(10)
+            end
+        end)
+        if not ok then warn("[Shrine] Ice Shrine check failed: " .. tostring(err)); task.wait(10) end
+        task.wait(1)
+    end
+end
+local function startIceLoop()
+    if iceThread then task.cancel(iceThread); iceThread = nil end
+    iceThread = task.spawn(iceLoop)
+end
+ShrineTab:Toggle({
+    Title = "Auto Ice Shrine",
+    Desc = "Donates, claims and rerolls the Ice Shrine",
+    Value = shrineSettings.autoIce or false,
+    Callback = function(v)
+        iceEnabled = v
+        saveIce("autoIce", v)
+        if v then startIceLoop()
+        elseif iceThread then task.cancel(iceThread); iceThread = nil end
+    end,
+})
+
+-- ======================================
 -- AUTO-START SAVED TOGGLES
 -- ======================================
 task.spawn(function()
@@ -11557,6 +11768,11 @@ task.spawn(function()
     if shrineSettings.autoPermShrine and not permThread then
         permEnabled = true
         startPermLoop()
+    end
+
+    if shrineSettings.autoIce and not iceThread then
+        iceEnabled = true
+        startIceLoop()
     end
 end)
 
