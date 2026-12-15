@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 86 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 87 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 86 then
+if prior and prior.Starting and prior.Revision == 87 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 86, ScriptVersion = "v175", State = private}
+local runtime = {Starting = true, Revision = 87, ScriptVersion = "v176", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -14782,6 +14782,137 @@ OtherTab:Button({
         pcall(function() RE:FireServer("ShopFreeReroll", "traveling-merchant") end)
         print("[Shop] Traveling Merchant rerolled!")
     end,
+})
+
+-- ======================================
+-- UI - AUTO ACCEPT TRADES
+-- ======================================
+-- Accepts every incoming trade request. Once the other player has offered something and
+-- their offer has stayed the same for 3 seconds, it accepts, then confirms once both
+-- sides have accepted. Any change to their offer restarts the 3 second wait.
+local tradeSettings = type(getgenv().HubSettings.trade) == "table" and getgenv().HubSettings.trade or {}
+getgenv().HubSettings.trade = tradeSettings
+local AUTO_TRADE_QUIET = 3
+local autoTrade = {active = nil, offerKey = "", changedAt = 0, offerCount = 0, acceptAt = 0, confirmAt = 0}
+local autoTradeStatus
+
+local function autoTradeSay(text)
+    if autoTradeStatus then pcall(function() autoTradeStatus:SetDesc(text) end) end
+end
+
+local function offerKey(offer)
+    if type(offer) ~= "table" then return "", 0 end
+    local parts, count = {}, 0
+    for _, item in pairs(offer) do
+        count = count + 1
+        if type(item) == "table" then
+            table.insert(parts, tostring(item.Type) .. ":" .. tostring(item.Id or item.Name) .. ":" .. tostring(item.Amount or 1))
+        else
+            table.insert(parts, tostring(item))
+        end
+    end
+    table.sort(parts)
+    return table.concat(parts, "|"), count
+end
+
+local function tradeParties(state)
+    if type(state) ~= "table" or type(state.Party0) ~= "table" or type(state.Party1) ~= "table" then return nil end
+    if state.Party0.Player == player then return state.Party0, state.Party1 end
+    if state.Party1.Player == player then return state.Party1, state.Party0 end
+    return nil
+end
+
+local function onTradeState(state)
+    local me, them = tradeParties(state)
+    if not me then return end
+    local key, count = offerKey(them.Offer)
+    if not autoTrade.active or key ~= autoTrade.offerKey then
+        autoTrade.offerKey = key
+        autoTrade.offerCount = count
+        autoTrade.changedAt = os.clock()
+    end
+    autoTrade.active = {Me = me, Them = them}
+end
+
+runtime.Connect(RE.OnClientEvent, function(action, ...)
+    if action == "TradeRequest" then
+        local from = ...
+        if tradeSettings.autoAccept ~= true or typeof(from) ~= "Instance" then return end
+        task.delay(0.3, function()
+            if tradeSettings.autoAccept ~= true or not from.Parent then return end
+            pcall(function() RE:FireServer("TradeAcceptRequest", from) end)
+            autoTradeSay("Accepted a trade request from " .. from.Name .. ".")
+        end)
+    elseif action == "TradeStarted" or action == "TradeUpdated" then
+        onTradeState(...)
+    elseif action == "TradeEnded" then
+        local result = ...
+        local who = autoTrade.active and autoTrade.active.Them.Player
+        autoTrade.active = nil
+        autoTrade.offerKey, autoTrade.offerCount = "", 0
+        if tradeSettings.autoAccept == true then
+            autoTradeSay("Trade" .. (typeof(who) == "Instance" and (" with " .. who.Name) or "") .. " ended: " .. tostring(result) .. ". Waiting for the next one.")
+        end
+    end
+end)
+
+task.spawn(function()
+    while runtime.Active do
+        local trade = autoTrade.active
+        if trade and tradeSettings.autoAccept == true then
+            local me, them = trade.Me, trade.Them
+            local now = os.clock()
+            local quiet = now - autoTrade.changedAt
+            local name = typeof(them.Player) == "Instance" and them.Player.Name or "the other player"
+            if autoTrade.offerCount == 0 then
+                autoTradeSay("Trading with " .. name .. ". Waiting for them to add pets.")
+            elseif not me.Accepted then
+                if quiet >= AUTO_TRADE_QUIET then
+                    if now >= autoTrade.acceptAt then
+                        autoTrade.acceptAt = now + 1
+                        pcall(function() RE:FireServer("TradeAccept") end)
+                        autoTradeSay("Nothing added for 3s. Accepted " .. autoTrade.offerCount .. " item(s) from " .. name .. ".")
+                    end
+                else
+                    autoTradeSay(name .. " is adding pets (" .. autoTrade.offerCount .. "). Accepting in " .. string.format("%.1f", AUTO_TRADE_QUIET - quiet) .. "s if nothing else is added.")
+                end
+            elseif them.Accepted and not me.Confirmed then
+                if now >= autoTrade.confirmAt then
+                    autoTrade.confirmAt = now + 1
+                    pcall(function() RE:FireServer("TradeConfirm") end)
+                    autoTradeSay("Both accepted. Confirming the trade with " .. name .. ".")
+                end
+            elseif not them.Accepted then
+                autoTradeSay("Accepted. Waiting for " .. name .. " to accept.")
+            else
+                autoTradeSay("Confirmed. Waiting for " .. name .. " to confirm.")
+            end
+        end
+        task.wait(0.2)
+    end
+end)
+
+OtherTab:Section({ Title = "Trading" })
+
+OtherTab:Toggle({
+    Title = "Auto Accept Trades",
+    Desc = "Accepts any trade request. After the other player stops adding pets for 3 seconds, it accepts and confirms",
+    Value = tradeSettings.autoAccept == true,
+    Callback = function(v)
+        tradeSettings.autoAccept = v == true
+        private.saveHubSettings()
+        if v then
+            pcall(function() RE:FireServer("TradeSetRequestsAllowed", true) end)
+            autoTradeSay(autoTrade.active and "On. Handling the open trade." or "On. Waiting for a trade request.")
+        else
+            autoTradeSay("Off.")
+        end
+    end,
+})
+
+autoTradeStatus = OtherTab:Paragraph({
+    Title = "Auto Trade Status",
+    Desc = tradeSettings.autoAccept == true and "On. Waiting for a trade request." or "Off.",
 })
 
 -- ======================================
