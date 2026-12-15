@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.12.12.2"
+activeStates.BGSI_Lite_ScriptVersion = "2026.12.14.1"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,15 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.12.14.1",
+		releasedAt = "December 14, 2026",
+		notes = {
+			{ title = "Instant item use from the app", description = "Items used from the Rust dashboard reach the account at once and report back the moment they're used.", icon = "zap" },
+			{ title = "Live item counts", description = "The Rust dashboard sees potion, powerup and rune counts within a second of them changing.", icon = "sparkles" },
+			{ title = "Heartbeats keep going during item use", description = "Using many items no longer pauses the account's dashboard updates until it finishes.", icon = "server" },
+		},
+	},
 	{
 		version = "2026.12.12.2",
 		releasedAt = "December 12, 2026",
@@ -19521,6 +19530,328 @@ do
 		activeStates.BGSI_Lite_PendingDashboardReload = nil
 		activeStates.BGSI_Lite_DashboardRelayAvailable = false
 		activeStates.BGSI_Lite_DashboardRelayProbeAt = 0
+		-- Item use from the local dashboard. Commands come in on a held request the
+		-- moment they're queued (no waiting for the next heartbeat), run on their own
+		-- worker so heartbeats keep flowing, and every step is reported straight back.
+		local function relayCall(method, path, body, timeout)
+			local port = discoveredDashboardRelayPort
+			if not port or activeStates.BGSI_Lite_DashboardRelayAvailable ~= true then
+				return nil
+			end
+			local ok, response = pcall(dashboardRequest, {
+				Url = "http://127.0.0.1:" .. tostring(port) .. path,
+				Method = method,
+				Headers = {
+					["Content-Type"] = "application/json",
+					["Authorization"] = "Bearer " .. dashboardIngestToken,
+					["X-Larplite-Protocol"] = "2",
+				},
+				Body = body,
+				Timeout = timeout,
+			})
+			if not ok or type(response) ~= "table" then
+				return nil
+			end
+			local status = tonumber(response.StatusCode or response.Status or response.status_code)
+			if status and (status < 200 or status >= 300) then
+				return nil
+			end
+			local decodeOk, decoded = pcall(HttpService.JSONDecode, HttpService, tostring(response.Body or response.body or ""))
+			return decodeOk and type(decoded) == "table" and decoded or nil
+		end
+
+		-- Owned potions, powerups and runes, light enough to check every second.
+		-- Names and icons are worked out once per item and kept.
+		local dashboardItemDetails = {}
+		local dashboardRuneData
+		activeStates.BGSI_Lite_BuildDashboardItems = function()
+			local playerData = profileStore:IsReady() and profileStore:Get() or nil
+			if type(playerData) ~= "table" or not itemUtil or type(itemUtil.GetOwnedAmount) ~= "function" then
+				return nil
+			end
+			local items = {}
+			local function add(item, source, usable)
+				local amountOk, amount = pcall(itemUtil.GetOwnedAmount, itemUtil, playerData, item)
+				amount = amountOk and math.max(0, math.floor(tonumber(amount) or 0)) or 0
+				if amount <= 0 then
+					return
+				end
+				local key = table.concat({ tostring(item.Type), tostring(item.Name), tostring(item.Level or ""), tostring(item.Tier or "") }, "|")
+				local known = dashboardItemDetails[key]
+				if not known then
+					local function text(methodName, fallback)
+						if type(itemUtil[methodName]) == "function" then
+							local ok, value = pcall(itemUtil[methodName], itemUtil, item)
+							if ok and value ~= nil then
+								return tostring(value)
+							end
+						end
+						return tostring(fallback or "")
+					end
+					local icon = activeStates.BGSI_Lite_GetDashboardItemIcon and activeStates.BGSI_Lite_GetDashboardItemIcon(item)
+					known = {
+						name = text("GetName", item.Name),
+						description = text("GetDescription", type(source) == "table" and source.Description or ""),
+						imageAssetId = icon and icon.imageAssetId or nil,
+						imageLayers = icon and icon.imageLayers or nil,
+					}
+					dashboardItemDetails[key] = known
+				end
+				table.insert(items, {
+					key = key,
+					type = tostring(item.Type),
+					rawName = tostring(item.Name),
+					name = known.name,
+					level = tonumber(item.Level),
+					tier = tonumber(item.Tier),
+					amount = amount,
+					description = known.description,
+					imageAssetId = known.imageAssetId,
+					imageLayers = known.imageLayers,
+					usable = usable == true,
+				})
+			end
+			for potionName, potion in pairs(type(potionData) == "table" and potionData or {}) do
+				local levelCount = potion.OneLevel == true and 1
+					or math.max(1, type(potion.Buff) == "table" and type(potion.Buff.Expiry) == "table" and #potion.Buff.Expiry or 0)
+				for level = 1, levelCount do
+					add({ Type = "Potion", Name = potionName, Level = level }, potion, true)
+				end
+			end
+			for powerupName, powerup in pairs(type(giftData) == "table" and giftData or {}) do
+				local usable = powerup.Type == "Gift"
+					or powerup.Type == "Egg"
+					or powerup.Type == "Fragment"
+					or powerupName == "Golden Orb"
+				add({ Type = "Powerup", Name = powerupName }, powerup, usable)
+			end
+			dashboardRuneData = dashboardRuneData or safeRequireTable(function()
+				return require(ReplicatedStorage.Shared.Data.Runes)
+			end) or {}
+			for runeName, rune in pairs(dashboardRuneData) do
+				for tier = 1, type(rune.Tiers) == "table" and #rune.Tiers or 0 do
+					add({ Type = "Rune", Name = runeName, Tier = tier }, rune, true)
+				end
+			end
+			table.sort(items, function(left, right)
+				if left.type ~= right.type then
+					return left.type < right.type
+				end
+				return left.key < right.key
+			end)
+			return items
+		end
+		activeStates.BGSI_Lite_DashboardItemsSignatureOf = function(items)
+			local parts = {}
+			for _, item in ipairs(items) do
+				table.insert(parts, item.key .. "=" .. tostring(item.amount))
+			end
+			return table.concat(parts, ";")
+		end
+
+		-- Uses an item and returns how many were used, or errors with the reason.
+		activeStates.BGSI_Lite_UseDashboardItem = function(command)
+			local playerData = profileStore:IsReady() and profileStore:Get() or nil
+			if type(playerData) ~= "table" or not itemUtil then
+				error("Player inventory is unavailable")
+			end
+			local itemType = tostring(command.itemType or "")
+			local itemName = tostring(command.itemName or "")
+			local itemLevel = tonumber(command.level)
+			local itemTier = tonumber(command.tier)
+			local quantity = math.max(1, math.floor(tonumber(command.quantity) or 1))
+			local item = { Type = itemType, Name = itemName, Level = itemLevel, Tier = itemTier }
+			local function ownedNow()
+				local data = profileStore:IsReady() and profileStore:Get() or nil
+				local ok, amount = pcall(itemUtil.GetOwnedAmount, itemUtil, data, item)
+				return ok and math.max(0, math.floor(tonumber(amount) or 0)) or nil
+			end
+			local amountBefore = ownedNow() or 0
+			if amountBefore <= 0 then
+				error("The selected item is no longer owned")
+			end
+			quantity = math.min(quantity, amountBefore)
+			local targetAmount = amountBefore - quantity
+			local powerup = itemType == "Powerup" and type(giftData) == "table" and giftData[itemName] or nil
+			local powerupType = type(powerup) == "table" and powerup.Type or nil
+
+			-- Fast path: send it straight away with the game's own request and per-request
+			-- limit. Outside heavy hatching the server takes it within a ping, so most uses
+			-- finish here; the slower paths below only handle whatever it didn't take.
+			local cap
+			if itemType == "Potion" or itemName == "Golden Orb" then cap = 250
+			elseif powerupType == "Gift" then cap = 50
+			elseif powerupType == "Egg" then cap = 12
+			elseif itemType == "Rune" then cap = 1000
+			elseif powerupType == "Fragment" then cap = 1
+			else error("This item cannot be used from the dashboard") end
+			local function send(chunk)
+				if itemType == "Potion" then
+					if chunk > 1 then remoteEvent:FireServer("UsePotion", itemName, itemLevel or 1, chunk)
+					else remoteEvent:FireServer("UsePotion", itemName, itemLevel) end
+				elseif itemType == "Rune" then remoteEvent:FireServer("UseRune", itemName, itemTier, chunk)
+				elseif itemName == "Golden Orb" then remoteEvent:FireServer("UseGoldenOrb", chunk)
+				elseif powerupType == "Gift" then remoteEvent:FireServer("UseGift", itemName, chunk)
+				elseif powerupType == "Egg" then remoteEvent:FireServer("HatchPowerupEgg", itemName, chunk)
+				else remoteEvent:FireServer("UseFragment", (itemName:gsub(" Fragment$", ""))) end
+			end
+			activeStates.BGSI_Lite_ActivityDetail = { text = "Using " .. tostring(quantity) .. " " .. itemName, level = "collect", at = tick() }
+			if activeStates.BGSI_Lite_PauseHatching then
+				pcall(activeStates.BGSI_Lite_PauseHatching, 1.5)
+			end
+			local current = amountBefore
+			while isCurrentRun() and current > targetAmount do
+				pcall(send, math.min(current - targetAmount, cap))
+				local deadline = tick() + 0.5
+				local now = current
+				repeat
+					task.wait(0.03)
+					now = ownedNow() or now
+				until now < current or tick() >= deadline
+				if now >= current then
+					-- Not taken. A late answer must not count twice, so give it a moment
+					-- more before the slower paths work out what is left.
+					local grace = tick() + 0.6
+					repeat
+						task.wait(0.05)
+						now = ownedNow() or now
+					until now < current or tick() >= grace
+					current = math.min(current, now)
+					break
+				end
+				current = now
+			end
+			if current <= targetAmount then
+				return amountBefore - current
+			end
+
+			local remaining = current - targetAmount
+			if itemType == "Potion" then
+				local usedAmount, potionError = activeStates.BGSI_Lite_UsePotionAmount(itemName, itemLevel, remaining)
+				if usedAmount < remaining then
+					error(potionError or ("The game only used " .. tostring(amountBefore - current + usedAmount) .. " of " .. tostring(quantity) .. " " .. itemName))
+				end
+				return quantity
+			end
+			local viaError
+			if activeStates.BGSI_Lite_UseItemViaInventory then
+				local _, inventoryError = activeStates.BGSI_Lite_UseItemViaInventory(item, remaining)
+				viaError = inventoryError
+			end
+			current = ownedNow() or current
+			if current > targetAmount then
+				error((viaError and (viaError .. ". ") or "") .. "The game only used "
+					.. tostring(amountBefore - current) .. " of " .. tostring(quantity) .. " " .. itemName)
+			end
+			return amountBefore - current
+		end
+
+		-- One item use at a time, in the order they were asked for.
+		local function reportItemJob(commandId, status, errorText, used)
+			local result = {
+				userId = tostring(LocalPlayer.UserId),
+				id = commandId,
+				status = status,
+				error = errorText,
+				used = used,
+			}
+			if status ~= "running" then
+				local items = activeStates.BGSI_Lite_SafeDashboardBuild(activeStates.BGSI_Lite_BuildDashboardItems, nil)
+				if items then
+					result.items = items
+				end
+				activeStates.BGSI_Lite_DashboardPlayerDetailsSync = 0
+				activeStates.BGSI_Lite_DashboardPlayerDetailsSignature = nil
+			end
+			local encodeOk, body = pcall(HttpService.JSONEncode, HttpService, result)
+			local reply = encodeOk and relayCall("POST", "/v1/result", body, 2) or nil
+			if reply and result.items then
+				activeStates.BGSI_Lite_DashboardItemsSignature = activeStates.BGSI_Lite_DashboardItemsSignatureOf(result.items)
+				activeStates.BGSI_Lite_DashboardItemsSentAt = tick()
+			end
+			if not reply and status ~= "running" then
+				-- No relay (the web dashboard): the next heartbeat carries it.
+				table.insert(pendingDashboardCommandResults, {
+					id = commandId,
+					success = status == "done",
+					error = errorText,
+				})
+			end
+		end
+		local dashboardItemJobs, dashboardItemWorkerRunning = {}, false
+		activeStates.BGSI_Lite_QueueDashboardItem = function(command)
+			table.insert(dashboardItemJobs, command)
+			if dashboardItemWorkerRunning then
+				return
+			end
+			dashboardItemWorkerRunning = true
+			task.spawn(function()
+				while #dashboardItemJobs > 0 and isCurrentRun() do
+					local job = table.remove(dashboardItemJobs, 1)
+					local commandId = tonumber(job.id)
+					reportItemJob(commandId, "running")
+					local ok, usedOrError = pcall(activeStates.BGSI_Lite_UseDashboardItem, job)
+					if ok then
+						reportItemJob(commandId, "done", nil, usedOrError)
+					else
+						reportItemJob(commandId, "failed", (tostring(usedOrError):gsub("^.-:%d+: ", "")), nil)
+					end
+				end
+				dashboardItemWorkerRunning = false
+			end)
+		end
+
+		-- The command channel: the relay holds this request open until a command for
+		-- this account is queued, so it arrives in milliseconds. If this executor's
+		-- requests freeze the game while they wait, it polls quickly instead.
+		task.spawn(function()
+			local frames = 0
+			local frameConnection = RunService.Heartbeat:Connect(function()
+				frames += 1
+			end)
+			local holdSeconds = 1
+			while isCurrentRun() do
+				if activeStates.BGSI_Lite_DashboardRelayAvailable == true and discoveredDashboardRelayPort then
+					local startedAt, startFrames = tick(), frames
+					local reply = relayCall(
+						"GET",
+						"/v1/commands?user=" .. tostring(LocalPlayer.UserId) .. "&wait=" .. tostring(holdSeconds),
+						nil,
+						holdSeconds + 4
+					)
+					local took = tick() - startedAt
+					local commands = reply and type(reply.commands) == "table" and reply.commands or {}
+					if #commands == 0 and holdSeconds > 0 and took >= 0.7 then
+						if frames - startFrames < 3 then
+							holdSeconds = 0
+						elseif holdSeconds < 8 then
+							holdSeconds = 8
+						end
+					end
+					for _, command in ipairs(commands) do
+						local commandId = tonumber(command.id)
+						if commandId and command.type == "use-item"
+							and not activeStates.BGSI_Lite_DashboardHandledCommands[commandId]
+						then
+							activeStates.BGSI_Lite_DashboardHandledCommands[commandId] = true
+							if Config.safeMode == true and (activeStates.BGSI_Lite_AutomationPauseDepth or 0) == 0 then
+								task.spawn(reportItemJob, commandId, "failed", "Safe Mode is enabled")
+							else
+								activeStates.BGSI_Lite_QueueDashboardItem(command)
+							end
+						end
+					end
+					if not reply then
+						task.wait(1)
+					elseif holdSeconds == 0 then
+						task.wait(0.1)
+					end
+				else
+					task.wait(0.5)
+				end
+			end
+			frameConnection:Disconnect()
+		end)
 		local lastInventorySignature
 		activeStates.BGSI_Lite_DashboardPlayerDetailsSignature = nil
 		local dashboardConfigKeys = {
@@ -21347,6 +21678,24 @@ do
 							if activeStates.BGSI_Lite_SentDashboardCommandResultCount > 0 then
 								payload.commandResults = pendingDashboardCommandResults
 							end
+							-- The local dashboard shows item counts live: checked every second,
+							-- sent when they change (and once a minute regardless).
+							activeStates.BGSI_Lite_DashboardItemsPending = nil
+							if activeStates.BGSI_Lite_DashboardRelayAvailable == true
+								and tick() - (activeStates.BGSI_Lite_DashboardItemsCheckedAt or 0) >= 1
+							then
+								activeStates.BGSI_Lite_DashboardItemsCheckedAt = tick()
+								local items = activeStates.BGSI_Lite_SafeDashboardBuild(activeStates.BGSI_Lite_BuildDashboardItems, nil)
+								if items then
+									local signature = activeStates.BGSI_Lite_DashboardItemsSignatureOf(items)
+									if signature ~= activeStates.BGSI_Lite_DashboardItemsSignature
+										or tick() - (activeStates.BGSI_Lite_DashboardItemsSentAt or 0) >= 60
+									then
+										payload.items = items
+										activeStates.BGSI_Lite_DashboardItemsPending = signature
+									end
+								end
+							end
 							if includeInventory then
 								payload.inventory = currentInventory
 								lastInventorySync = tick()
@@ -21486,7 +21835,14 @@ do
 								then
 									activeStates.BGSI_Lite_PendingDashboardLog = nil
 								end
-								pendingDashboardCommandResults = {}
+								for _ = 1, math.min(#pendingDashboardCommandResults, activeStates.BGSI_Lite_SentDashboardCommandResultCount or 0) do
+									table.remove(pendingDashboardCommandResults, 1)
+								end
+								if activeStates.BGSI_Lite_DashboardItemsPending then
+									activeStates.BGSI_Lite_DashboardItemsSignature = activeStates.BGSI_Lite_DashboardItemsPending
+									activeStates.BGSI_Lite_DashboardItemsSentAt = tick()
+									activeStates.BGSI_Lite_DashboardItemsPending = nil
+								end
 								for _ = 1, sentDashboardHatchCount do
 									table.remove(pendingDashboardHatches, 1)
 								end
@@ -21725,115 +22081,12 @@ do
 											dashboardCommand.type == "use-item"
 											and tostring(dashboardCommand.itemName or "") ~= ""
 										then
-											commandSucceeded, commandError = pcall(function()
-												local playerData = profileStore:IsReady() and profileStore:Get() or nil
-												if type(playerData) ~= "table" or not itemUtil then
-													error("Player inventory is unavailable")
-												end
-												local itemType = tostring(dashboardCommand.itemType or "")
-												local itemName = tostring(dashboardCommand.itemName or "")
-												local itemLevel = tonumber(dashboardCommand.level)
-												local itemTier = tonumber(dashboardCommand.tier)
-												local quantity = math.max(1, math.floor(tonumber(dashboardCommand.quantity) or 1))
-												local item = { Type = itemType, Name = itemName, Level = itemLevel, Tier = itemTier }
-												local amountOk, amountBefore = pcall(itemUtil.GetOwnedAmount, itemUtil, playerData, item)
-												amountBefore = amountOk and math.max(0, math.floor(tonumber(amountBefore) or 0)) or 0
-												if amountBefore <= 0 then
-													error("The selected item is no longer owned")
-												end
-												quantity = math.min(quantity, amountBefore)
-												local targetAmount = amountBefore - quantity
-												if itemType == "Potion" then
-													local usedAmount, potionError =
-														activeStates.BGSI_Lite_UsePotionAmount(
-															itemName,
-															itemLevel,
-															quantity
-														)
-													if usedAmount < quantity then
-														error(
-															potionError
-																or (
-																	"The game only used "
-																	.. tostring(usedAmount)
-																	.. " of "
-																	.. tostring(quantity)
-																	.. " "
-																	.. itemName
-																)
-														)
-													end
-													return
-												end
-												local updatedAmount = amountBefore
-												local viaError
-												if activeStates.BGSI_Lite_UseItemViaInventory then
-													-- Through the inventory's own buttons first; the remotes below only
-													-- run for whatever the game didn't take.
-													local _, inventoryError = activeStates.BGSI_Lite_UseItemViaInventory(item, quantity)
-													viaError = inventoryError
-													playerData = profileStore:IsReady() and profileStore:Get() or playerData
-													local nowOk, nowAmount = pcall(itemUtil.GetOwnedAmount, itemUtil, playerData, item)
-													if nowOk then updatedAmount = math.max(0, math.floor(tonumber(nowAmount) or updatedAmount)) end
-												end
-												local failedAttempts = 0
-												local commandDeadline = tick() + math.clamp(20 + quantity * 0.55, 20, 180)
-												local powerup = type(giftData) == "table" and giftData[itemName] or nil
-												while updatedAmount > targetAmount and tick() < commandDeadline and failedAttempts < 5 do
-													local remaining = updatedAmount - targetAmount
-													if itemType == "Rune" then
-														remoteEvent:FireServer("UseRune", itemName, itemTier, remaining)
-													elseif itemType == "Powerup" and itemName == "Golden Orb" then
-														for _ = 1, math.min(remaining, 25) do
-															remoteEvent:FireServer("UseGoldenOrb")
-														end
-													elseif itemType == "Powerup" and powerup and powerup.Type == "Fragment" then
-														local fragmentType = itemName:gsub(" Fragment$", "")
-														for _ = 1, math.min(remaining, 25) do
-															remoteEvent:FireServer("UseFragment", fragmentType)
-														end
-													elseif itemType == "Powerup" and powerup and powerup.Type == "Gift" then
-														-- The game caps a single UseGift at Constants.MaxSpawnableLimit,
-														-- which is 50; asking for more than that in one call is refused.
-														remoteEvent:FireServer("UseGift", itemName, math.min(50, remaining))
-													elseif itemType == "Powerup" and powerup and powerup.Type == "Egg" then
-														remoteEvent:FireServer("HatchPowerupEgg", itemName, math.min(12, remaining))
-													else
-														error("This item cannot be used from the dashboard")
-													end
-
-													local previousAmount = updatedAmount
-													local replicationDeadline = tick() + 2
-													repeat
-														task.wait(0.08)
-														playerData = profileStore:IsReady() and profileStore:Get() or nil
-														local updatedOk, currentAmount = pcall(itemUtil.GetOwnedAmount, itemUtil, playerData, item)
-														if updatedOk then
-															updatedAmount = math.max(0, math.floor(tonumber(currentAmount) or previousAmount))
-														end
-													until updatedAmount < previousAmount or tick() >= replicationDeadline
-													if updatedAmount < previousAmount then
-														failedAttempts = 0
-													else
-														failedAttempts = failedAttempts + 1
-													end
-												end
-												if updatedAmount > targetAmount then
-													error(
-														(viaError and (viaError .. ". ") or "") .. "The game only used "
-															.. tostring(amountBefore - updatedAmount)
-															.. " of "
-															.. tostring(quantity)
-															.. " "
-															.. itemName
-													)
-												end
-											end)
-											if commandSucceeded then
-												commandError = nil
-												activeStates.BGSI_Lite_DashboardPlayerDetailsSync = 0
-												activeStates.BGSI_Lite_DashboardPlayerDetailsSignature = nil
-											end
+											-- Runs on the item worker so this loop keeps beating; the worker
+											-- reports the result itself.
+											activeStates.BGSI_Lite_QueueDashboardItem(dashboardCommand)
+											commandSucceeded = true
+											commandError = nil
+											commandDeferred = true
 										elseif dashboardCommand.type == "view-player" then
 											commandSucceeded, commandError = pcall(function()
 												local snapshot = activeStates.BGSI_Lite_ViewPlayerInventory(dashboardCommand.targetUserId)
