@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 88 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 89 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 88 then
+if prior and prior.Starting and prior.Revision == 89 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 88, ScriptVersion = "v177", State = private}
+local runtime = {Starting = true, Revision = 89, ScriptVersion = "v178", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -14853,6 +14853,16 @@ runtime.Connect(RE.OnClientEvent, function(action, ...)
         if tradeSettings.autoAccept == true then
             autoTradeSay("Trade" .. (typeof(who) == "Instance" and (" with " .. who.Name) or "") .. " ended: " .. tostring(result) .. ". Waiting for the next one.")
         end
+    end
+end)
+
+-- Trade requests switched off would make the game drop every incoming request: keep them on.
+task.spawn(function()
+    while runtime.Active do
+        if tradeSettings.autoAccept == true and player:GetAttribute("TradeRequestsAllowed") ~= true then
+            pcall(function() RE:FireServer("TradeSetRequestsAllowed", true) end)
+        end
+        task.wait(10)
     end
 end)
 
