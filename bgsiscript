@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 87 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 88 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 87 then
+if prior and prior.Starting and prior.Revision == 88 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 87, ScriptVersion = "v176", State = private}
+local runtime = {Starting = true, Revision = 88, ScriptVersion = "v177", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -14906,6 +14906,97 @@ OtherTab:Toggle({
             autoTradeSay(autoTrade.active and "On. Handling the open trade." or "On. Waiting for a trade request.")
         else
             autoTradeSay("Off.")
+        end
+    end,
+})
+
+-- Trade hub: posts this server to the same Discord message the SDK senders read (give-gifts
+-- "Join the receiver" mode), so they hop in and trade. Same format as the SDK receiver:
+-- the message id lives in the webhook's name ("Trade hub <id>"); the line ||HUB:place;job;at;players;name||
+-- says where to go and ||WAIT:...|| (senders that can't join) is kept as it is.
+local hubHttp = game:GetService("HttpService")
+local hubSend = http_request or request or (type(syn) == "table" and syn.request) or (type(http) == "table" and http.request)
+local hubMessage, hubLastPost, hubLastJob = nil, -math.huge, nil
+local function hubBase() return (tostring(tradeSettings.hubWebhook or ""):gsub("%?.*$", "")) end
+local function hubReq(method, url, body)
+    if not hubSend then return 0, "" end
+    for _ = 1, 3 do
+        local ok, res = pcall(hubSend, {Url = url, Method = method,
+            Headers = body and {["Content-Type"] = "application/json"} or nil,
+            Body = body and hubHttp:JSONEncode(body) or nil})
+        if not ok or type(res) ~= "table" then return 0, "" end
+        local code = tonumber(res.StatusCode) or 0
+        if code ~= 429 then return code, res.Body or "" end
+        local okd, d = pcall(function() return hubHttp:JSONDecode(res.Body or "") end)
+        task.wait(math.clamp(tonumber(okd and type(d) == "table" and d.retry_after) or 2, 0.5, 30))
+    end
+    return 429, ""
+end
+local function hubRender(place, job, at, players, waits)
+    local text = ("# Trade hub\nReceiver: **%s**\nPlayers in its server: **%d**\nServer: `%s`"):format(player.Name, players, job)
+    return {flags = 32768, allowed_mentions = {parse = {}}, components = {{type = 17, accent_color = 0x57F287, components = {
+        {type = 10, content = text},
+        {type = 14, divider = true, spacing = 1},
+        {type = 10, content = ("-# Updated <t:%d:R> · senders hop in, trade, then leave for a random server"):format(at)},
+        {type = 10, content = ("-# ||HUB:%d;%s;%d;%d;%s|| ||WAIT:%s||"):format(place, job, at, players, player.Name, waits)},
+    }}}}
+end
+local function hubPublish()
+    local base = hubBase()
+    if base == "" or not base:find("^https://") then return false, "no webhook" end
+    local job, place = tostring(game.JobId), game.PlaceId
+    if job == "" then return false, "no server id" end
+    if job == hubLastJob and os.clock() - hubLastPost < 60 then return true end
+    local at, players = os.time(), #Players:GetPlayers()
+    if not hubMessage then
+        local code, body = hubReq("GET", base)
+        if code ~= 200 then return false, "Discord " .. code end
+        local ok, d = pcall(function() return hubHttp:JSONDecode(body) end)
+        hubMessage = ok and type(d) == "table" and tostring(d.name or ""):match("^Trade hub (%d+)$") or nil
+    end
+    local waits = ""
+    if hubMessage then
+        local code, body = hubReq("GET", base .. "/messages/" .. hubMessage)
+        if code == 200 then waits = body:match("||WAIT:([%w%-,;]*)||") or "" end
+        local patched = hubReq("PATCH", base .. "/messages/" .. hubMessage .. "?with_components=true", hubRender(place, job, at, players, waits))
+        if patched == 404 then hubMessage = nil elseif patched < 200 or patched >= 300 then return false, "Discord " .. patched end
+    end
+    if not hubMessage then
+        local code, body = hubReq("POST", base .. "?wait=true&with_components=true", hubRender(place, job, at, players, ""))
+        if code < 200 or code >= 300 then return false, "Discord " .. code end
+        local ok, d = pcall(function() return hubHttp:JSONDecode(body) end)
+        hubMessage = ok and type(d) == "table" and d.id or nil
+        if not hubMessage then return false, "no message id" end
+        hubReq("PATCH", base, {name = "Trade hub " .. hubMessage})
+    end
+    hubLastJob, hubLastPost = job, os.clock()
+    return true
+end
+task.spawn(function()
+    task.wait(5)
+    while runtime.Active do
+        if tradeSettings.autoAccept == true and tostring(tradeSettings.hubWebhook or "") ~= "" then
+            local ok, why = hubPublish()
+            if not ok then warn("[Trade hub] " .. tostring(why)) end
+        end
+        task.wait(30)
+    end
+end)
+
+OtherTab:Input({
+    Title = "Trade Hub Webhook",
+    Desc = "Optional. The same webhook as the give-gifts Trade hub: while Auto Accept is on, this server is posted there so your senders join it",
+    Value = tostring(tradeSettings.hubWebhook or ""),
+    Placeholder = "https://discord.com/api/webhooks/...",
+    Callback = function(v)
+        tradeSettings.hubWebhook = tostring(v or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        hubMessage, hubLastJob = nil, nil
+        private.saveHubSettings()
+        if tradeSettings.autoAccept == true and tradeSettings.hubWebhook ~= "" then
+            task.spawn(function()
+                local ok, why = hubPublish()
+                autoTradeSay(ok and "Posted this server to the Trade hub." or ("Trade hub: " .. tostring(why)))
+            end)
         end
     end,
 })
