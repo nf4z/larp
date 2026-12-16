@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 91 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 92 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 91 then
+if prior and prior.Starting and prior.Revision == 92 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 91, ScriptVersion = "v180", State = private}
+local runtime = {Starting = true, Revision = 92, ScriptVersion = "v181", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -14845,6 +14845,7 @@ local function onTradeState(state)
     local me, them = tradeParties(state)
     if not me then return end
     local key, count = offerKey(them.Offer)
+    if not autoTrade.active then autoTrade.startedAt = os.clock() end
     if not autoTrade.active or key ~= autoTrade.offerKey then
         autoTrade.offerKey = key
         autoTrade.offerCount = count
@@ -14909,8 +14910,16 @@ task.spawn(function()
             local now = os.clock()
             local quiet = now - autoTrade.changedAt
             local name = typeof(them.Player) == "Instance" and them.Player.Name or "the other player"
-            if autoTrade.offerCount == 0 then
-                autoTradeSay("Trading with " .. name .. ". Waiting for them to add pets.")
+            local open = now - (autoTrade.startedAt or now)
+            -- A trade nobody fills (or that never finishes) would block every sender: decline it.
+            if (autoTrade.offerCount == 0 and quiet >= 15) or open >= 90 then
+                if now >= (autoTrade.declineAt or 0) then
+                    autoTrade.declineAt = now + 2
+                    pcall(function() RE:FireServer("TradeDecline") end)
+                    autoTradeSay((autoTrade.offerCount == 0 and "Nothing added in 15s" or "Trade open for 90s") .. ". Declined the trade with " .. name .. ".")
+                end
+            elseif autoTrade.offerCount == 0 then
+                autoTradeSay("Trading with " .. name .. ". Waiting for them to add pets (declines after 15s).")
             elseif not me.Accepted then
                 if quiet >= AUTO_TRADE_QUIET then
                     if now >= autoTrade.acceptAt then
