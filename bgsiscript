@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 89 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 90 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 89 then
+if prior and prior.Starting and prior.Revision == 90 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 89, ScriptVersion = "v178", State = private}
+local runtime = {Starting = true, Revision = 90, ScriptVersion = "v179", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -14853,6 +14853,20 @@ runtime.Connect(RE.OnClientEvent, function(action, ...)
         if tradeSettings.autoAccept == true then
             autoTradeSay("Trade" .. (typeof(who) == "Instance" and (" with " .. who.Name) or "") .. " ended: " .. tostring(result) .. ". Waiting for the next one.")
         end
+        -- Rejoin the same server after a completed trade: a fresh join has no trade cooldown.
+        if result == "success" and tradeSettings.rejoinAfterTrade == true then
+            autoTradeSay("Trade done. Rejoining this server to skip the trade cooldown...")
+            task.delay(0.5, function()
+                local queue = queue_on_teleport or queueonteleport or (type(syn) == "table" and syn.queue_on_teleport)
+                if type(queue) == "function" then
+                    pcall(queue, 'if not game:IsLoaded() then game.Loaded:Wait() end loadstring(game:HttpGet("https://raw.githubusercontent.com/nf4z/larp/main/bgsiscript"))()')
+                end
+                local ok, err = pcall(function()
+                    game:GetService("TeleportService"):TeleportToPlaceInstance(game.PlaceId, game.JobId, player)
+                end)
+                if not ok then autoTradeSay("Rejoin failed: " .. tostring(err)) end
+            end)
+        end
     end
 end)
 
@@ -15008,6 +15022,16 @@ OtherTab:Input({
                 autoTradeSay(ok and "Posted this server to the Trade hub." or ("Trade hub: " .. tostring(why)))
             end)
         end
+    end,
+})
+
+OtherTab:Toggle({
+    Title = "Rejoin After Each Trade",
+    Desc = "After every completed trade, rejoins this same server so the 60s trade cooldown doesn't apply. Re-runs the hub after the rejoin",
+    Value = tradeSettings.rejoinAfterTrade == true,
+    Callback = function(v)
+        tradeSettings.rejoinAfterTrade = v == true
+        private.saveHubSettings()
     end,
 })
 
