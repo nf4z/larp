@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 92 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 93 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 92 then
+if prior and prior.Starting and prior.Revision == 93 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 92, ScriptVersion = "v181", State = private}
+local runtime = {Starting = true, Revision = 93, ScriptVersion = "v182", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -12772,6 +12772,65 @@ local function teleportToQuestEgg(name)
     return false
 end
 
+-- Quests whose hatching made no progress (moved off the egg, no currency, egg gone): left alone
+-- for 2 minutes so the rest of the farming runs, then tried again.
+local questSkipUntil = {}
+local function questProgress(id)
+    local data = LocalData:Get()
+    for _, q in pairs(data and data.Quests or {}) do
+        if q.Id == id then
+            local p = type(q.Progress) == "table" and q.Progress[1] or q.Progress
+            return tonumber(p) or 0
+        end
+    end
+    return nil
+end
+local function questOpen(quest)
+    for _, q in ipairs(getActiveQuests(quest.id:match("^(.-)%d+$") or "")) do
+        if q.id == quest.id then return true end
+    end
+    return false
+end
+-- Any-egg hatch quests ("Hatch 1,500 Eggs"): the egg picked in Auto Hatch, else the Common Egg.
+local function anyQuestEgg()
+    local hs = getgenv().HubSettings
+    local picked = hs and hs.eggs and hs.eggs.selectedEgg
+    if type(picked) == "string" and picked ~= "" and EggScanner.IsHatchable(picked) ~= false then return picked end
+    return "Common Egg"
+end
+-- Hatches eggName until the quest is done. Progress is watched: 20 s without any goes back to
+-- the egg; after 3 of those the quest waits 2 minutes and the lock is released (no more stalls).
+local function hatchForQuest(quest, eggName)
+    getgenv().questEgg = eggName
+    local prevPos = savePosition()
+    if not teleportToQuestEgg(eggName) then
+        restorePosition(prevPos)
+        questSkipUntil[quest.id] = os.clock() + 60
+        return
+    end
+    task.wait(0.5)
+    local last, lastAt, retries = questProgress(quest.id), os.clock(), 0
+    while questOpen(quest) do
+        getgenv().PacedHatch(eggName, HATCH_AMOUNT)
+        task.wait(0.1)
+        local now = questProgress(quest.id)
+        if now ~= last then
+            last, lastAt, retries = now, os.clock(), 0
+        elseif os.clock() - lastAt > 20 then
+            retries += 1
+            lastAt = os.clock()
+            if retries > 3 then
+                warn("[Quest] " .. quest.id .. ": no hatch progress for 80 s, trying again in 2 min")
+                questSkipUntil[quest.id] = os.clock() + 120
+                break
+            end
+            teleportToQuestEgg(eggName) -- moved away, died or got sent somewhere: back to the egg
+            task.wait(0.5)
+        end
+    end
+    restorePosition(prevPos)
+end
+
 local function completeQuest(quest)
     -- Playtime progresses passively; never acquire the automation lock for it.
     -- Only dispatch task types that this runner actually knows how to complete.
@@ -12807,52 +12866,11 @@ local function completeQuest(quest)
             warn("[Quest] Skipping unavailable/placeholder egg: " .. tostring(quest.egg))
             return
         elseif quest.egg then
-            local eggName = quest.egg
-            getgenv().questEgg = eggName
-            local prevPos = savePosition()
-            if not teleportToQuestEgg(eggName) then
-                restorePosition(prevPos)
-                getgenv().questActive = false
-                getgenv().questEgg = nil
-                return
-            end
-            task.wait(0.5)
-            while true do
-                getgenv().PacedHatch(eggName, HATCH_AMOUNT)
-                task.wait(1)
-                local newQuests = getActiveQuests(quest.id:match("^(.-)%d+$") or "")
-                local stillActive = false
-                for _, q in ipairs(newQuests) do
-                    if q.id == quest.id then stillActive = true; break end
-                end
-                if not stillActive then break end
-            end
-            restorePosition(prevPos)
+            hatchForQuest(quest, quest.egg)
         elseif quest.rarity then
-            getgenv().questEgg = "Spikey Egg"
-            local prevPos = savePosition()
-            if not teleportToQuestEgg("Spikey Egg") then
-                restorePosition(prevPos)
-                getgenv().questActive = false
-                getgenv().questEgg = nil
-                return
-            end
-            task.wait(0.5)
-            while true do
-                getgenv().PacedHatch("Spikey Egg", HATCH_AMOUNT)
-                task.wait(1)
-                local newQuests = getActiveQuests(quest.id:match("^(.-)%d+$") or "")
-                local stillActive = false
-                for _, q in ipairs(newQuests) do
-                    if q.id == quest.id then stillActive = true; break end
-                end
-                if not stillActive then break end
-            end
-            restorePosition(prevPos)
+            hatchForQuest(quest, "Spikey Egg")
         else
-            getgenv().questActive = false
-            getgenv().questEgg = nil
-            task.wait(5)
+            hatchForQuest(quest, anyQuestEgg()) -- any egg counts
         end
         
     elseif quest.type == "Collect" then
@@ -13038,8 +13056,8 @@ local function questLoop(filter)
                 if q.type == "Playtime" then continue end
                 -- Never dispatch a task type this runner does not implement.
                 if q.type ~= "Bubbles" and q.type ~= "Hatch" and q.type ~= "Collect" then continue end
-                if q.type == "Hatch" and not q.egg and not q.rarity then
-                    continue
+                if (questSkipUntil[q.id] or 0) > os.clock() then
+                    continue -- stalled a moment ago: the rest of the farming gets a turn
                 elseif q.type == "Hatch" and q.egg and EggScanner.IsHatchable(q.egg) == false then
                     -- A Coming Soon placeholder is not a real egg. Do not repeatedly
                     -- select it or silently substitute Common Egg for the quest.
