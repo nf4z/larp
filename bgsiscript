@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 90 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 91 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 90 then
+if prior and prior.Starting and prior.Revision == 91 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 90, ScriptVersion = "v179", State = private}
+local runtime = {Starting = true, Revision = 91, ScriptVersion = "v180", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -940,6 +940,25 @@ do
                     break -- the intro is gone
                 end
                 task.wait(0.25)
+            end
+            -- Black-screen guard: once the loading screen is gone, the HUD must be on. The game's
+            -- finish() fades a black frame in and out; if that was cut short, put things right.
+            local guardUntil = os.clock() + 30
+            while playerGui and runtime.Active and os.clock() < guardUntil do
+                local intro = playerGui:FindFirstChild("Intro")
+                local rejoining = playerGui:FindFirstChild("Rejoining")
+                if not (intro and intro.Enabled) and not (rejoining and rejoining.Enabled) then
+                    local screen = playerGui:FindFirstChild("ScreenGui")
+                    if screen and not screen.Enabled then
+                        pcall(function() screen.Enabled = true end)
+                        pcall(function() game:GetService("StarterGui"):SetCoreGuiEnabled(Enum.CoreGuiType.All, true) end)
+                        print("[startup] turned the HUD back on after the loading screen")
+                    end
+                    if intro then pcall(function() intro:Destroy() end) end
+                    local module = introModule()
+                    if module and module.IsPlaying then pcall(function() module.IsPlaying = false end) end
+                end
+                task.wait(1)
             end
             introRunning = false
         end)
@@ -14861,8 +14880,10 @@ runtime.Connect(RE.OnClientEvent, function(action, ...)
                 if type(queue) == "function" then
                     pcall(queue, 'if not game:IsLoaded() then game.Loaded:Wait() end loadstring(game:HttpGet("https://raw.githubusercontent.com/nf4z/larp/main/bgsiscript"))()')
                 end
+                -- AutoRejoin teleport data: the game's own rejoin path (Client.Gui.Animations.Intro)
+                -- shows "Rejoining" instead of the intro and turns the HUD back on by itself.
                 local ok, err = pcall(function()
-                    game:GetService("TeleportService"):TeleportToPlaceInstance(game.PlaceId, game.JobId, player)
+                    game:GetService("TeleportService"):TeleportToPlaceInstance(game.PlaceId, game.JobId, player, nil, {AutoRejoin = true})
                 end)
                 if not ok then autoTradeSay("Rejoin failed: " .. tostring(err)) end
             end)
