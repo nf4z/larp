@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 93 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 94 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 93 then
+if prior and prior.Starting and prior.Revision == 94 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 93, ScriptVersion = "v182", State = private}
+local runtime = {Starting = true, Revision = 94, ScriptVersion = "v183", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -2673,6 +2673,19 @@ local EggScanner = (function()
     }
     local IGNORED_COMMON_EGG_RADIUS = 12
 
+    -- Several models are named "Common Egg": the real one at the Overworld spawn, the
+    -- Coming Soon placeholders (the game renders them with the Common Egg model) and
+    -- leftover clones whose pivot is never moved, some below the map. The real Common Egg
+    -- controller Root (Workspace.Rendered.Chunker in the game file) is at this spot, so
+    -- the nearest candidate wins and anything far from it is ignored.
+    local eggAnchors = {
+        ["Common Egg"] = Vector3.new(-57.2, 1.25, 21.8),
+    }
+    local ANCHOR_RADIUS = 60
+    local UNDER_MAP_Y = -40
+    -- Instances a caller found useless (stood there, no hatch progress): skipped for a while.
+    local rejected = setmetatable({}, {__mode = "k"})
+
     local function isIgnoredCommonEgg(egg, name, rootPosition)
         if name ~= "Common Egg" or typeof(egg) ~= "Instance" then return false end
         local positions = {rootPosition}
@@ -2738,13 +2751,19 @@ local EggScanner = (function()
                 if not exact then return end
                 -- Explicitly exclude the two known fake Common Egg placements.
                 if isIgnoredCommonEgg(egg, name, exact) then return end
+                if exact.Y < UNDER_MAP_Y then return end
+                if rejected[egg] and tick() < rejected[egg] then return end
+                local anchor = eggAnchors[name]
+                local anchorDistance = anchor and (exact - anchor).Magnitude or 0
+                if anchor and anchorDistance > ANCHOR_RADIUS then return end
                 -- Use the live controller's Root position (or captured Chunker:Add
                 -- position). Never compare it with ReplicatedStorage asset pivots.
                 local position = exact
                 if not position then return end
                 local result = {name = name, position = position, instance = egg,
                     exact = exact ~= nil, loaded = loaded, world = worldFor(egg, name),
-                    score = (exact and 1000 or 0) + (loaded and 100 or 0)}
+                    score = (exact and 1000 or 0) + (loaded and 100 or 0)
+                        + (chunker ~= nil and 500 or 0) - anchorDistance}
                 if not best[name] or result.score > best[name].score then best[name] = result end
             end)
         end
@@ -2808,7 +2827,15 @@ local EggScanner = (function()
         end
         local character = Players.LocalPlayer.Character
         local root = character and character:FindFirstChild("HumanoidRootPart")
-        if not location or not root then return false end
+        if not root then return false end
+        if not location then
+            -- Not streamed in yet: go to the known spot so the chunker loads the real egg.
+            local anchor = eggAnchors[name]
+            if anchor and (root.Position - anchor).Magnitude > 30 then
+                root.CFrame = CFrame.new(anchor + Vector3.new(0, 5, 0))
+            end
+            return false
+        end
         local target = location.position + Vector3.new(0, name == "Infinity Egg" and 10 or 5, 0)
         local egg = location.instance
         if typeof(egg) == "Instance" then
@@ -2822,6 +2849,16 @@ local EggScanner = (function()
         if (root.Position - target).Magnitude > 4 then root.CFrame = CFrame.new(target) end
         -- Approximate chunk centers only navigate; callers wait for exact data to hatch.
         return location.exact
+    end
+
+    -- Skips the egg currently picked for name for `seconds` (default 180) and rescans, so the
+    -- next Teleport goes to another candidate. Returns true when there was one to skip.
+    function scanner.Reject(name, seconds)
+        local location = cached and cached[name]
+        if not location or typeof(location.instance) ~= "Instance" then return false end
+        rejected[location.instance] = tick() + (seconds or 180)
+        invalidate()
+        return true
     end
 
     function scanner.GetWorld(name)
@@ -12824,7 +12861,12 @@ local function hatchForQuest(quest, eggName)
                 questSkipUntil[quest.id] = os.clock() + 120
                 break
             end
-            teleportToQuestEgg(eggName) -- moved away, died or got sent somewhere: back to the egg
+            -- Standing at the egg with no progress: likely a fake copy (Coming Soon / under the
+            -- map), so pick another one. Otherwise moved away or died: back to the egg.
+            local root = getRoot()
+            local spot = EggScanner.GetPosition(eggName)
+            if root and spot and (root.Position - spot).Magnitude < 15 then EggScanner.Reject(eggName) end
+            teleportToQuestEgg(eggName)
             task.wait(0.5)
         end
     end
