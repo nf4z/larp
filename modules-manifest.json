@@ -1,14 +1,14 @@
 {
-  "version": "2026.12.14.1",
+  "version": "2026.12.20.1",
   "modules": {
     "core": {
-      "path": "modules/core/af0a62c8a4193a835b52.lua",
-      "bytes": 491579,
+      "path": "modules/core/63d26acfb2219f8a2d2f.lua",
+      "bytes": 491892,
       "blocks": 22
     },
     "changelog": {
-      "path": "modules/changelog/85caedf6df8a784fe80b.lua",
-      "bytes": 93068,
+      "path": "modules/changelog/8a9667213af4ff62747e.lua",
+      "bytes": 93543,
       "blocks": 1
     },
     "main": {
@@ -90,6 +90,11 @@
       "path": "modules/rebirth/376309593c9121acbf88.lua",
       "bytes": 4495,
       "blocks": 2
+    },
+    "boss": {
+      "path": "modules/boss/fa7cd577c8e996eaabf7.lua",
+      "bytes": 29137,
+      "blocks": 1
     },
     "fishing": {
       "path": "modules/fishing/1310decbe12e5d8d483a.lua",
@@ -212,6 +217,10 @@
     [
       "core",
       7
+    ],
+    [
+      "boss",
+      1
     ],
     [
       "fishing",
@@ -513,5 +522,5 @@
     "buildSimulatedHatchPayload",
     "autoUpdateReloadQueued"
   ],
-  "statements": 589
+  "statements": 590
 }

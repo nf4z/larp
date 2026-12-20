@@ -62,6 +62,8 @@ for node in tree.root_node.named_children:
         owner = 'leader'
     elif 'local fishingTab = scriptStateOG:AddTab' in text:
         owner = 'fishing'
+    elif 'local bossTab = scriptStateOG:AddTab' in text:
+        owner = 'boss'
     elif 'activeStates.BGSI_Lite_ReleaseHistory = {' in text:
         owner = 'changelog'
     elif len(owners) == 1:
