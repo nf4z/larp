@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.12.20.1"
+activeStates.BGSI_Lite_ScriptVersion = "2026.12.25.1"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,16 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.12.25.1",
+		releasedAt = "December 25, 2026",
+		notes = {
+			{ title = "Naughty and Nice eggs", description = "Pick either one and auto hatch follows whichever is live, with Coal or Giftbag through Auto Event Potions.", icon = "egg" },
+			{ title = "Ice Shrine", description = "Donates, claims and rerolls the Ice Shrine for any Christmas egg, including the Super Xmas Egg.", icon = "sparkles" },
+			{ title = "Christmas Wonderland", description = "Holiday Bell farming, Wreath Wheel, Holiday Track, Holiday Chest and Holiday Bell Shop, all in the Christmas tab.", icon = "gift" },
+			{ title = "Startup fix", description = "Fixed larp stopping at the Fishing tab with a \"lacking capability Plugin\" error.", icon = "zap" },
+		},
+	},
 	{
 		version = "2026.12.20.1",
 		releasedAt = "December 20, 2026",
@@ -3215,6 +3225,7 @@ local defaultConfig = {
 	autoChest = false,
 	selectedEgg = "",
 	selectedEggLocationPriorities = {},
+	autoSwitchRotatingEgg = true,
 	selectedRiftEgg = "",
 	autoRiftEgg = false,
 	autoRiftEggSpawn = false,
@@ -6685,6 +6696,7 @@ fallbackUtilityE = function(scriptStateAB)
 	for scriptStateACQ in pairs(scriptStateUH) do
 		table.insert(loopSlotBB, scriptStateACQ)
 	end
+	if activeStates.BGSI_Lite_Wonderland then activeStates.BGSI_Lite_Wonderland.WithPair(loopSlotBB) end
 	table.sort(loopSlotBB, function(loopSlotR, scriptStateKJ)
 		return string.lower(loopSlotR) < string.lower(scriptStateKJ)
 	end)
@@ -13019,6 +13031,12 @@ do
 		end
 		refreshEggLocationDropdown(scriptStateMQ)
 	end
+	eggTab:AddToggle("AutoSwitchRotatingEgg", {
+		Title = "Auto Switch Naughty / Nice",
+		Description = "Both eggs share one spot and swap every 2 hours. With either one selected, hatches whichever is live.",
+		Default = Config.autoSwitchRotatingEgg ~= false,
+		Callback = function(enabled) Config.autoSwitchRotatingEgg = enabled == true; saveConfig() end,
+	})
 	scriptStateXN = eggTab:AddDropdown("SelectEgg", {
 		Title = "Select Egg",
 		Values = scriptStateND,
@@ -14318,7 +14336,8 @@ do
 	end
 	local savedValue = activeStates.BGSI_Lite_SavedConfigValue
 	for key, value in pairs({ autoXmasGifts = false, autoXmasPresentRain = false, autoXmasChest = false,
-		autoXmasUpgrades = false, autoXmasCandyShop = false, autoXmasGiftShop = false }) do
+		autoXmasUpgrades = false, autoXmasCandyShop = false, autoXmasGiftShop = false,
+		autoFarmHolidayBells = false, autoWreathWheel = false, autoHolidayTrack = false, autoHolidayShop = false }) do
 		if type(Config[key]) ~= "boolean" then
 			local saved = savedValue(key)
 			Config[key] = type(saved) == "boolean" and saved or value
@@ -14334,8 +14353,18 @@ do
 	christmasTab:AddSection("Christmas Event")
 	addToggle("AutoXmasGifts", "autoXmasGifts", "Auto House Gifts", "Visits every cabin the moment it's ready. Pauses hatching and other automation while on, and turns them back on after.")
 	addToggle("AutoXmasPresentRain", "autoXmasPresentRain", "Auto Collect Present Rain", "Grabs every falling giftbox during present rain.")
-	addToggle("AutoXmasChest", "autoXmasChest", "Auto Christmas Chest", "Opens the Peppermint Chest whenever its cooldown is up.")
+	addToggle("AutoXmasChest", "autoXmasChest", "Auto Christmas Chests", "Opens the Peppermint Chest and the Holiday Chest whenever they're ready.")
 	addToggle("AutoXmasUpgrades", "autoXmasUpgrades", "Auto Christmas Upgrades", "Buys Luck, Secret Luck and Infinity Luck upgrades with Gifts.")
+	christmasTab:AddSection("Christmas Wonderland")
+	addToggle("AutoFarmHolidayBells", "autoFarmHolidayBells", "Farm Holiday Bells Nonstop", "Stays in the Wonderland collecting Bells. To farm only when you run out, use Auto Refill Currency instead.")
+	addToggle("AutoWreathWheel", "autoWreathWheel", "Auto Wreath Wheel", "Claims the free spin every 30 minutes and uses your Wreath Spin Tokens (never Robux).")
+	addToggle("AutoHolidayTrack", "autoHolidayTrack", "Auto Holiday Track", "Claims Holiday Track levels with Bells, keeping 5M for hatching.")
+	christmasTab:AddButton({ Title = "Teleport to Christmas Wonderland", Callback = function()
+		task.spawn(activeStates.BGSI_Lite_Wonderland.Enter)
+	end })
+	christmasTab:AddButton({ Title = "Redeem Code: christmasday", Description = "10 of each Fragment and 25 Infinity Elixirs, once per account.", Callback = function()
+		task.spawn(pcall, remoteFunction.InvokeServer, remoteFunction, "RedeemCode", "christmasday")
+	end })
 	-- Christmas Pass: the game's Challenge Pass (id "xmas", quests bubble-challenge-1..3).
 	-- Only actionable quests pause normal automation; passive playtime runs alongside it.
 	christmasTab:AddSection("Christmas Pass")
@@ -14378,6 +14407,8 @@ do
 	addShopPicker("XmasCandyShopItems", "xmasCandyShopItems", "xmas26-shop", "Candycane Shop Items")
 	addToggle("AutoXmasGiftShop", "autoXmasGiftShop", "Auto Buy Christmas Giftshop", "Buys what's picked below (everything if nothing is picked).")
 	addShopPicker("XmasGiftShopItems", "xmasGiftShopItems", "xmasgift-shop", "Christmas Giftshop Items")
+	addToggle("AutoHolidayShop", "autoHolidayShop", "Auto Buy Holiday Bell Shop", "Buys what's picked below (everything if nothing is picked).")
+	addShopPicker("HolidayShopItems", "holidayShopItems", "holiday-shop", "Holiday Bell Shop Items")
 	task.spawn(function()
 		for _ = 1, 60 do
 			local api = activeStates.BGSI_Lite_ShopApi
@@ -14526,6 +14557,308 @@ do
 		if api.closeShopWindow then api.closeShopWindow() end
 		if not ok then warn("[larp] Christmas: " .. tostring(err)) end
 	end
+	-- Shared with bgsiscript (shared_src/wonderland.lua).
+	local function wonderModule(path)
+		local ok, value = pcall(function()
+			local node = ReplicatedStorage.Shared
+			for part in path:gmatch("[^%.]+") do node = node[part] end
+			return require(node)
+		end)
+		return ok and value or nil
+	end
+	local eventRewards = wonderModule("Data.EventRewards")
+	local wonderland = (function()
+-- Christmas Wonderland (game update 88), shared by both hubs: the rotating Naughty / Nice egg,
+-- Coal and Giftbag, Holiday Bell farming, the Wreath Wheel and the Holiday Track.
+return function(ctx)
+    local W={}
+    local PAIR={["Nice Egg"]="Naughty Egg",["Naughty Egg"]="Nice Egg"}
+    local POTION={["Naughty Egg"]="Coal",["Nice Egg"]="Giftbag"}
+    local BELLS="HolidayBells"
+    local TRACK="holiday-26"
+    -- Pickup zones, and the box around the island (Workspace.ChristmasWonderland.CurrencyBounds).
+    local SPOTS={Vector3.new(-1795.9,22,-4988.4),Vector3.new(-1843.5,22,-4946),Vector3.new(-1890.3,22,-4988.4),Vector3.new(-1843.5,22,-5038.7)}
+    local CENTER,HALF=Vector3.new(-1821.1,382,-5031),Vector3.new(230,512,290)
+    W.Podium=Vector3.new(-1822,24,-4990)
+    W.HolidayChestSpot=Vector3.new(-1916.1,24,-4934.4)
+
+    local function data() local ok,value=pcall(ctx.Data);return ok and type(value)=="table" and value or nil end
+    local function owned(item)
+        local current=data()
+        local ok,amount=pcall(ctx.Owned,current,item)
+        return ok and tonumber(amount) or 0
+    end
+    local function bells()
+        local current=data()
+        return current and tonumber(current[BELLS]) or owned({Type="Currency",Currency=BELLS})
+    end
+    local function waitFor(check,seconds)
+        local deadline=os.clock()+seconds
+        repeat task.wait(0.1);if check() then return true end until os.clock()>=deadline
+        return false
+    end
+    local function short(value)
+        for _,unit in ipairs({{1e12,"T"},{1e9,"B"},{1e6,"M"},{1e3,"K"}}) do
+            if value>=unit[1] then return (string.format("%.1f",value/unit[1]):gsub("%.0$",""))..unit[2] end
+        end
+        return tostring(math.floor(value))
+    end
+    W.Bells=bells
+
+    -- // Rotating egg: Naughty and Nice share one podium and swap every 2 hours. The sign above
+    -- it names the live one; without the sign, whichever of the two is standing there wins.
+    local live,liveAt=nil,-math.huge
+    local function signEgg()
+        local rendered=ctx.Workspace:FindFirstChild("Rendered")
+        local sign=rendered and rendered:FindFirstChild("EggRotationSign")
+        local gui=sign and sign:FindFirstChild("SurfaceGui",true)
+        local label=gui and gui:FindFirstChild("Current",true)
+        local text=label and tostring(label.Text):lower() or ""
+        if text:find("naughty",1,true) then return "Naughty Egg" end
+        if text:find("nice",1,true) then return "Nice Egg" end
+    end
+    function W.IsPair(name) return PAIR[name]~=nil end
+    function W.LiveEgg(name)
+        if not PAIR[name] or ctx.Switch()==false then return name end
+        if os.clock()-liveAt>=1 then
+            liveAt=os.clock()
+            local ok,found=pcall(signEgg)
+            found=ok and found or nil
+            if not found and ctx.Found then
+                local okA,nice=pcall(ctx.Found,"Nice Egg")
+                local okB,naughty=pcall(ctx.Found,"Naughty Egg")
+                nice,naughty=okA and nice==true,okB and naughty==true
+                if nice~=naughty then found=nice and "Nice Egg" or "Naughty Egg" end
+                liveAt+=4
+            end
+            if found and live and found~=live and ctx.Switched then pcall(ctx.Switched,found) end
+            live=found or live
+        end
+        return live or name
+    end
+    -- Adds the egg that is off rotation to an egg list, so it can still be picked.
+    function W.WithPair(names)
+        for name,other in pairs(PAIR) do
+            if table.find(names,name) and not table.find(names,other) then table.insert(names,other);break end
+        end
+        return names
+    end
+
+    -- // Coal only works on the Naughty Egg and Giftbag only on the Nice Egg.
+    local potionAt=0
+    function W.Potion(egg)
+        local name=POTION[egg]
+        if not name or os.clock()<potionAt then return end
+        local current=data()
+        if not current then return end
+        local state=type(current.ActivePotions)=="table" and current.ActivePotions[name]
+        local active=type(state)=="table" and state.Active
+        local expiry=type(active)=="table" and active.Expiry
+        if type(expiry)=="table" and (tonumber(expiry.Duration) or 0)-ctx.Now()>15 then return end
+        potionAt=os.clock()+10
+        for level=4,1,-1 do
+            if owned({Type="Potion",Name=name,Level=level})>0 then
+                ctx.Fire("UsePotion",name,level,1)
+                ctx.Say("Used "..name.." "..level.." for the "..egg..".")
+                return name,level
+            end
+        end
+    end
+
+    -- // Wreath Wheel: a free spin every 30 minutes, plus any Wreath Spin Tokens. Never Robux.
+    local wheelAt=0
+    local function tokens() return owned({Type="Powerup",Name="Wreath Spin Token"}) end
+    function W.Wheel()
+        if os.clock()<wheelAt then return end
+        wheelAt=os.clock()+5
+        local current=data()
+        local nextFree=current and tonumber(current.WreathNextWheelSpin)
+        if not nextFree then return end
+        if nextFree<=ctx.Now() then
+            local before=tokens()
+            ctx.Fire("ClaimWreathFreeWheelSpin")
+            waitFor(function() return tokens()>before end,3)
+        end
+        if tokens()<=0 then return end
+        local ok,result=pcall(ctx.Invoke,"WreathWheelSpin")
+        if ok and result then ctx.Say("Spun the Wreath Wheel ("..tokens().." tokens left).")
+        else wheelAt=os.clock()+30 end
+    end
+
+    -- // Holiday Track: each level costs Holiday Bells. Keeps a few Bells back for hatching.
+    local trackAt,TRACK_RESERVE=0,5e6
+    local function progress()
+        local current=data()
+        local state=current and type(current.EventRewards)=="table" and current.EventRewards[TRACK]
+        return type(state)=="table" and tonumber(state.Progress) or 0
+    end
+    function W.Track()
+        if os.clock()<trackAt then return end
+        trackAt=os.clock()+5
+        local rewards=ctx.EventRewards and ctx.EventRewards()
+        local track=type(rewards)=="table" and type(rewards.Tracks)=="table" and rewards.Tracks[TRACK]
+        local levels=track and track.Rewards and track.Rewards.Levels
+        if not levels then trackAt=os.clock()+60;return end
+        for _=1,25 do
+            local at=progress()
+            local level=levels[at+1]
+            local cost=level and level.Cost and tonumber(level.Cost.Amount)
+            if not ctx.Active() or not cost or bells()<cost+TRACK_RESERVE then return end
+            ctx.Fire("ClaimEventReward",TRACK,at+1)
+            if not waitFor(function() return progress()>at end,4) then trackAt=os.clock()+60;return end
+            ctx.Say("Claimed Holiday Track level "..(at+1)..".")
+        end
+    end
+
+    -- // Holiday Bell farming
+    local function inside(position)
+        local offset=position-CENTER
+        return math.abs(offset.X)<=HALF.X and math.abs(offset.Y)<=HALF.Y and math.abs(offset.Z)<=HALF.Z
+    end
+    function W.Enter()
+        local position=ctx.Position()
+        if position and inside(position) then return true end
+        ctx.Fire("Teleport","Workspace.ChristmasWonderland.Return.Spawn")
+        if not waitFor(function() local at=ctx.Position();return at~=nil and inside(at) end,2) then ctx.Hold(SPOTS[1]) end
+        local at=ctx.Position()
+        return at~=nil and inside(at)
+    end
+    local function collect()
+        local rendered=ctx.Workspace:FindFirstChild("Rendered")
+        local folder=rendered and rendered:FindFirstChild("Pickups")
+        local count=0
+        for _,pickup in ipairs(folder and folder:GetChildren() or {}) do
+            if not ctx.Active() or count>=25 then break end
+            local ok,pivot=pcall(function() return pickup:GetPivot().Position end)
+            if ok and inside(pivot) then
+                ctx.Hold(pivot+Vector3.new(0,3,0))
+                task.wait()
+                ctx.Collect(pickup.Name)
+                pcall(function() pickup:Destroy() end)
+                count+=1
+                task.wait(0.03)
+            end
+        end
+        return count
+    end
+    -- A team named "Holiday Bells" (or an empty one renamed to it) with the best Bell pets.
+    local function bellTeam()
+        local current=data()
+        local pick
+        for index,team in ipairs(current and type(current.Teams)=="table" and current.Teams or {}) do
+            if type(team)=="table" then
+                if tostring(team.Name)=="Holiday Bells" then pick=index;break end
+                if not pick and (type(team.Pets)~="table" or #team.Pets==0) then pick=index end
+            end
+        end
+        local previous=current and current.TeamEquipped
+        if not pick or not previous then return nil end
+        if previous~=pick then
+            ctx.Fire("EquipTeam",pick)
+            if not waitFor(function() local fresh=data();return fresh~=nil and fresh.TeamEquipped==pick end,3) then return nil end
+        end
+        if tostring(current.Teams[pick].Name)~="Holiday Bells" then ctx.Fire("RenameTeam","Holiday Bells");task.wait(0.5) end
+        ctx.Fire("EquipBestPets",BELLS)
+        task.wait(0.5)
+        return previous~=pick and previous or nil
+    end
+    local farmAt=0
+    -- One pass of at most `seconds`; the caller repeats it, so other jobs get a turn in between.
+    function W.Farm(done,seconds)
+        if os.clock()<farmAt then return false end
+        local got=0
+        local went=ctx.Away(function()
+            local previous=bellTeam()
+            local ok,reason=pcall(function()
+                if not W.Enter() then return end
+                task.wait(1)
+                local start,last,spot=os.clock(),os.clock(),0
+                while ctx.Active() and not done() and os.clock()-start<(seconds or 120) do
+                    local count=collect()
+                    got+=count
+                    if count>0 then last=os.clock();ctx.Say("Farming Holiday Bells ("..short(bells())..").");task.wait(0.2)
+                    else
+                        if os.clock()-last>45 then break end
+                        spot=spot%#SPOTS+1
+                        ctx.Hold(SPOTS[spot])
+                        task.wait(1)
+                    end
+                end
+            end)
+            if previous then ctx.Fire("EquipTeam",previous);task.wait(0.5) end
+            if not ok then error(reason,0) end
+        end)
+        if went and got==0 and not done() then
+            farmAt=os.clock()+300
+            ctx.Say("No Holiday Bells to pick up; trying again in 5 minutes.")
+        end
+        return went
+    end
+    -- When the egg costs Holiday Bells and there aren't enough for one full hatch, farms until
+    -- there are enough for 25.
+    local refilling=false
+    function W.Refill(egg,enabled)
+        local ok,price=pcall(ctx.HatchCost,egg)
+        price=ok and tonumber(price) or nil
+        if not price or price<=0 then refilling=false;return end
+        if bells()<price then refilling=true elseif bells()>=price*25 then refilling=false end
+        if refilling then W.Farm(function() return not enabled() or bells()>=price*25 end) end
+    end
+    return W
+end
+	end)()({
+		Workspace = Workspace,
+		Data = function() return profileStore:IsReady() and profileStore:Get() or nil end,
+		Owned = function(data, item) return itemUtil:GetOwnedAmount(data, item) end,
+		Now = getCurrentTimestamp,
+		Fire = function(...) activeStates.BGSI_Lite_FireGameRemote(...) end,
+		Invoke = function(...) return remoteFunction:InvokeServer(...) end,
+		Collect = function(id) ReplicatedStorage.Remotes.Pickups.CollectPickup:FireServer(id) end,
+		EventRewards = function() return eventRewards end,
+		Active = function() return isCurrentRun() and Config.safeMode ~= true end,
+		Position = function()
+			local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+			return root and root.Position
+		end,
+		Hold = holdAt,
+		Found = function(name) return #getEggLocationsByName(name, false) > 0 end,
+		Switch = function() return Config.autoSwitchRotatingEgg ~= false end,
+		Switched = function(name)
+			clearEggScanCache()
+			activeStates.BGSI_Lite_ForceAutoHatchTeleport = true
+			activeStates.BGSI_Lite_ActivityDetail = { text = "Egg rotated: now " .. name, level = "hatch", at = tick() }
+		end,
+		HatchCost = function() return nil end, -- Auto Refill Currency already covers Holiday Bells
+		Say = setStatus,
+		Away = function(work)
+			-- Hatching would otherwise resume a minute into a longer farm.
+			local farming = true
+			task.spawn(function()
+				while farming and isCurrentRun() do
+					if activeStates.BGSI_Lite_PauseHatching then activeStates.BGSI_Lite_PauseHatching(10) end
+					task.wait(3)
+				end
+			end)
+			local ran = false
+			whileAway(function() ran = true; work() end)
+			farming = false
+			return ran
+		end,
+	})
+	activeStates.BGSI_Lite_Wonderland = wonderland
+	do
+		-- The podium isn't loaded from far away: go there first, then the egg shows up.
+		local originalTeleport = teleportToEggByName
+		teleportToEggByName = function(name)
+			name = wonderland.LiveEgg(name)
+			local reached = originalTeleport(name)
+			if not reached and wonderland.IsPair(name) and not isAutomationBlocked() then
+				local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+				if root and (root.Position - wonderland.Podium).Magnitude > 30 then holdAt(wonderland.Podium) end
+			end
+			return reached
+		end
+	end
 	local function giftPads()
 		local event = Workspace:FindFirstChild("Christmas26")
 		local folder = event and event:FindFirstChild("GiveGifts")
@@ -14607,10 +14940,11 @@ do
 		end)
 		return "Collected present rain (" .. #list .. " giftboxes)."
 	end
-	local function runChest(playerData)
-		local chestName = "Peppermint Chest"
+	local chestRetryAt = {}
+	local function runChest(playerData, chestName)
 		local cooldowns = type(playerData.Cooldowns) == "table" and playerData.Cooldowns or {}
 		if (tonumber(cooldowns[chestName]) or 0) > getCurrentTimestamp() then return nil end
+		if os.clock() < (chestRetryAt[chestName] or 0) then return nil end
 		local rendered = Workspace:FindFirstChild("Rendered")
 		local chests = rendered and rendered:FindFirstChild("Chests")
 		local chest = chests and chests:FindFirstChild(chestName)
@@ -14619,6 +14953,9 @@ do
 			if chest then
 				local okPivot, pivot = pcall(function() return chest:GetPivot() end)
 				if okPivot then holdAt(pivot.Position + Vector3.new(0, 4, 0)); task.wait(1) end
+			elseif chestName == "Holiday Chest" then
+				holdAt(wonderland.HolidayChestSpot)
+				task.wait(1)
 			end
 			for _ = 1, 10 do
 				pcall(remoteEvent.FireServer, remoteEvent, "ClaimChest", chestName, true)
@@ -14628,7 +14965,8 @@ do
 				if now > getCurrentTimestamp() then opened = true; break end
 			end
 		end)
-		return opened and "Opened the Peppermint Chest." or nil
+		if not opened then chestRetryAt[chestName] = os.clock() + 60 end
+		return opened and "Opened the " .. chestName .. "." or nil
 	end
 	local upgradeData
 	pcall(function() upgradeData = require(ReplicatedStorage.Shared.Data.Christmas26Upgrades) end)
@@ -14650,7 +14988,7 @@ do
 		return nil
 	end
 	local lastXmasBuy = {}
-	local pickedKeys = { ["xmas26-shop"] = "xmasCandyShopItems", ["xmasgift-shop"] = "xmasGiftShopItems" }
+	local pickedKeys = { ["xmas26-shop"] = "xmasCandyShopItems", ["xmasgift-shop"] = "xmasGiftShopItems", ["holiday-shop"] = "holidayShopItems" }
 	local function runShop(shopName, label)
 		local picked = {}
 		for _, name in ipairs(type(Config[pickedKeys[shopName]]) == "table" and Config[pickedKeys[shopName]] or {}) do picked[name] = true end
@@ -14708,7 +15046,16 @@ do
 				local done
 				if Config.autoXmasPresentRain == true then done = runPresentRain() or done end
 				if Config.autoXmasGifts == true then done = runHouseGifts() or done end
-				if Config.autoXmasChest == true then done = runChest(playerData) or done end
+				if Config.autoXmasChest == true then
+					done = runChest(playerData, "Peppermint Chest") or done
+					done = runChest(playerData, "Holiday Chest") or done
+				end
+				if Config.autoWreathWheel == true then wonderland.Wheel() end
+				if Config.autoHolidayTrack == true then wonderland.Track() end
+				if Config.autoHolidayShop == true then done = runShop("holiday-shop", "Holiday Bell Shop") or done end
+				if Config.autoFarmHolidayBells == true then
+					wonderland.Farm(function() return Config.autoFarmHolidayBells ~= true end, 120)
+				end
 				if Config.autoXmasUpgrades == true then done = runUpgrades(playerData) or done end
 				if Config.autoXmasCandyShop == true then done = runShop("xmas26-shop", "Candycane Shop") or done end
 				if Config.autoXmasGiftShop == true then done = runShop("xmasgift-shop", "Christmas Giftshop") or done end
@@ -15897,6 +16244,8 @@ do
 		end,
 	})
 	activeStates.BGSI_Lite_EventPotionSources = {
+		{ potionName = "Coal", eggNames = { "Naughty Egg" }, eventTokens = {} },
+		{ potionName = "Giftbag", eggNames = { "Nice Egg" }, eventTokens = {} },
 		{
 			potionName = "Halloween Elixir",
 			constantName = "HalloweenEggs",
@@ -16934,6 +17283,8 @@ do
 						and activeStates.BGSI_Lite_GetHighestOwnedPotionLevel(playerData, eventPotionName)
 					or nil
 				activeStates.BGSI_Lite_CurrentEventEgg = eggName
+				-- A different egg needs a different potion right away (Naughty to Nice, say).
+				if activeStates.BGSI_Lite_CurrentEventPotion ~= eventPotionName then activeStates.BGSI_Lite_NextAutoEventPotionUseAt = 0 end
 				activeStates.BGSI_Lite_CurrentEventPotion = eventPotionName
 				if eventPotionName and eventPotionLevel then
 					local eventPotionInfo = potionData[eventPotionName]
@@ -19292,6 +19643,7 @@ do
 			Tickets = { world = "Minigame Paradise", label = "Tickets", spot = CFrame.new(9913.1104, 26.3498, 185.9215) },
 			Pearls = { world = "Seven Seas", label = "Pearls", spot = CFrame.new(-23666.748, 7.887, -2.197) },
 			Candycanes = { label = "Candycanes", event = "Christmas26" },
+			HolidayBells = { label = "Holiday Bells", spot = CFrame.new(-1843.5, 19, -4988.4) },
 		}
 		local function setActivity(text, level)
 			activeStates.BGSI_Lite_ActivityDetail = { text = text, level = level or "collect", at = tick() }
@@ -20678,6 +21030,8 @@ do
 			"selectedShopItems",
 			"autoXmasGifts", "autoXmasPresentRain", "autoXmasChest", "autoXmasUpgrades",
 			"autoXmasCandyShop", "autoXmasGiftShop", "xmasCandyShopItems", "xmasGiftShopItems",
+			"autoSwitchRotatingEgg", "autoFarmHolidayBells", "autoWreathWheel", "autoHolidayTrack", "autoHolidayShop", "holidayShopItems",
+			"autoIceShrine", "iceShrineEgg", "iceShrineReroll",
 			"autoCurrencyRefill",
 			"shopInterval",
 			"autoBuyShops",
@@ -21796,7 +22150,7 @@ do
 								addShopItem(item.Product, depth + 1)
 							end
 						end
-						for optionKey, shopName in pairs({ xmasCandyShopItems = "xmas26-shop", xmasGiftShopItems = "xmasgift-shop" }) do
+						for optionKey, shopName in pairs({ xmasCandyShopItems = "xmas26-shop", xmasGiftShopItems = "xmasgift-shop", holidayShopItems = "holiday-shop" }) do
 							local shop = shops[shopName]
 							for _, listName in ipairs({ "PermanentItems", "RandomItems" }) do
 								for _, entry in pairs(type(shop) == "table" and type(shop[listName]) == "table" and shop[listName] or {}) do
@@ -24213,6 +24567,7 @@ do -- built into the gameTab module: core is at its size budget
 	-- Auto Refill Currency, when on, farms the currency instead.
 	local checkedEgg, checkedAt, checkedResult = nil, 0, nil
 	activeStates.BGSI_Lite_HatchableEgg = function(egg)
+		if activeStates.BGSI_Lite_Wonderland then egg = activeStates.BGSI_Lite_Wonderland.LiveEgg(egg) end
 		if Config.autoCurrencyRefill == true or activeStates.BGSI_Lite_CurrencyRefillActive then return egg end
 		if egg ~= checkedEgg or tick() - checkedAt >= 2 then
 			checkedEgg, checkedAt = egg, tick()
@@ -28702,6 +29057,9 @@ do
 -- Shared policy for both hubs. The game owns XP, buffs, costs and expiry timestamps.
 return function(context)
     local definition=context.Definition
+    -- The Halloween and Ice shrines share one protocol; only the names differ, and the Ice
+    -- Shrine's claim also names the egg.
+    local key,label=context.Key or "HalloweenShrine",context.Label or "Halloween"
     local catalog,byId={},{}
     for _,entry in ipairs(definition and definition.Potions or {})do
         if type(entry.Item)=="table" and entry.Item.Type=="Potion" and (tonumber(entry.XP) or 0)>0 then
@@ -28733,12 +29091,12 @@ return function(context)
     local pending,nextAction=nil,-math.huge
     local function read()
         local config=context.Config()
-        local view={available=false,enabled=config.enabled==true,activity="Waiting for Halloween shrine data."}
+        local view={available=false,enabled=config.enabled==true,activity="Waiting for "..label.." shrine data."}
         if not definition or (tonumber(definition.Duration) or 0)<=0 or (tonumber(definition.XPRequired) or 0)<=0 then
-            view.activity="Halloween shrine is unavailable in this server.";return view
+            view.activity=label.." shrine is unavailable in this server.";return view
         end
         local ok,data=pcall(context.Profile.Get,context.Profile)
-        local state=ok and type(data)=="table" and data.HalloweenShrine
+        local state=ok and type(data)=="table" and data[key]
         if type(state)~="table" or tonumber(state.StartTime)==nil or tonumber(state.XPOffered)==nil then return view end
         local start=tonumber(state.StartTime)
         local buff=state.Buff
@@ -28763,7 +29121,7 @@ return function(context)
         view.xp=math.max(0,tonumber(state.XPOffered));view.required=definition.XPRequired
         view.selected=selected;view.owned=owned
         view.needed=selected and math.max(0,math.ceil((view.required-view.xp)/selected.xp)) or 0
-        view.activity=view.enabled and "Ready to renew."or"Automatic Halloween shrine is off."
+        view.activity=view.enabled and "Ready to renew."or"Automatic "..label.." shrine is off."
         return view
     end
     local function step()
@@ -28797,16 +29155,16 @@ return function(context)
             end
             if not context.Active() or context.Config().enabled~=true then return view end
             pending={action="reroll",buff=view.buff,at=context.Now()};nextAction=context.Now()+1
-            local ok=pcall(context.Fire,"RerollHalloweenShrine")
+            local ok=pcall(context.Fire,"Reroll"..key)
             if not ok then pending=nil;nextAction=context.Now()+5 end
             view.activity="Rerolling toward selected buffs.";return view
         end
         if view.xp>=view.required then
             if not context.Active() or context.Config().enabled~=true then return view end
             pending={action="claim",start=view.start,buff=view.buff,at=context.Now()};nextAction=context.Now()+1
-            local ok=pcall(context.Fire,"ClaimHalloweenShrineBuff")
+            local ok=pcall(context.Fire,"Claim"..key.."Buff",config.egg)
             if not ok then pending=nil;nextAction=context.Now()+5 end
-            view.activity="Claiming the Halloween blessing.";return view
+            view.activity="Claiming the "..label.." blessing.";return view
         end
         if not view.selected then view.activity="Choose a donation potion.";return view end
         local amount=math.min(view.owned,view.needed)
@@ -28814,7 +29172,7 @@ return function(context)
         if not context.Active() or context.Config().enabled~=true then return view end
         pending={action="donate",xp=view.xp,at=context.Now()};nextAction=context.Now()+1
         local item=view.selected.item
-        local ok,accepted=pcall(context.Invoke,"DonateToHalloweenShrine",item.Name,item.Level,amount)
+        local ok,accepted=pcall(context.Invoke,"DonateTo"..key,item.Name,item.Level,amount)
         if not ok or accepted~=true then
             pending=nil;nextAction=context.Now()+5;view.activity="Donation rejected; retrying shortly."
         else view.activity="Donated "..amount.."; waiting for updated XP."end
@@ -28876,6 +29234,61 @@ end
 			task.wait(0.5)
 		end
 	end)
+
+	-- Ice Shrine (Christmas): the same protocol, plus the egg the blessing is for.
+	do
+		local iceOk,ice=pcall(function()return require(ReplicatedStorage.Shared.Shrines.IceShrine)end)
+		if not iceOk then ice=nil end
+		local saved=activeStates.BGSI_Lite_SavedConfigValue or function()end
+		if type(Config.autoIceShrine)~="boolean"then Config.autoIceShrine=saved("autoIceShrine")==true end
+		if type(Config.iceShrineReroll)~="boolean"then Config.iceShrineReroll=saved("iceShrineReroll")==true end
+		if type(Config.iceShrinePotion)~="string"then Config.iceShrinePotion=saved("iceShrinePotion")or"Mythic/7"end
+		if type(Config.iceShrineEgg)~="string"then Config.iceShrineEgg=saved("iceShrineEgg")or"Super Xmas Egg"end
+		if type(Config.iceShrineTargets)~="table"then Config.iceShrineTargets=saved("iceShrineTargets")or{"Infinity"}end
+		local iceEngine=makeEngine({Key="IceShrine",Label="Ice",Definition=ice,Profile=profileStore,ItemUtil=itemUtil,
+			Config=function()return {enabled=Config.autoIceShrine==true and Config.safeMode~=true,potion=Config.iceShrinePotion,
+				egg=Config.iceShrineEgg,reroll=Config.iceShrineReroll==true,targets=Config.iceShrineTargets}end,
+			Active=isCurrentRun,Now=tick,Time=getCurrentTimestamp,
+			Invoke=function(...)return remoteFunction:InvokeServer(...)end,
+			Fire=function(...)return activeStates.BGSI_Lite_FireGameRemote(...)end,
+			RerollCost=sharedConstants and sharedConstants.ShrineRerollCost,
+		})
+		scriptStateOB:AddSection("Ice Shrine")
+		local iceBuff=scriptStateOB:AddText({Title="Ice Blessing",Content="Loading..."})
+		local iceProgress=scriptStateOB:AddText({Title="Ice Shrine XP",Content="Loading..."})
+		local iceValues,iceIds,iceTitles={},{},{}
+		for _,entry in ipairs(iceEngine.Catalog)do
+			table.insert(iceValues,entry.title);iceIds[entry.title]=entry.id;iceTitles[entry.id]=entry.title
+		end
+		scriptStateOB:AddDropdown("IceShrineEgg",{Title="Ice Shrine Egg",Values=ice and ice.EggNames or {Config.iceShrineEgg},Default=Config.iceShrineEgg,Search=true,
+			Callback=function(value)if type(value)=="string"then Config.iceShrineEgg=value;saveConfig()end end})
+		local icePotion=scriptStateOB:AddDropdown("IceShrinePotion",{Title="Ice Donation Potion",Values=#iceValues>0 and iceValues or {"(Unavailable)"},Default=iceTitles[Config.iceShrinePotion],Search=true,
+			Callback=function(value)if iceIds[value]then Config.iceShrinePotion=iceIds[value];saveConfig()end end})
+		icePotion.FleetValueTransform=function(id)return iceTitles[id]end
+		scriptStateOB:AddToggle("AutoIceShrine",{Title="Auto Ice Shrine",Default=Config.autoIceShrine,
+			Description="Donates the potion, claims the blessing for the egg, then waits out its 12 hours.",
+			Callback=function(value)Config.autoIceShrine=value==true;saveConfig()end})
+		scriptStateOB:AddDropdown("IceShrineTargets",{Title="Ice Target Buffs",Values=ice and ice.BuffNames or {},
+			Default=iceEngine.NormalizeTargets(Config.iceShrineTargets),Multi=true,
+			Description="Stops on any selected buff. An empty selection pauses rerolls.",
+			Callback=function(value)Config.iceShrineTargets=iceEngine.NormalizeTargets(value);saveConfig()end})
+		scriptStateOB:AddToggle("IceShrineReroll",{Title="Reroll Ice Buff",Default=Config.iceShrineReroll,
+			Description="Uses Shrine Tickets until any selected target buff lands.",
+			Callback=function(value)Config.iceShrineReroll=value==true;saveConfig()end})
+		local iceActivity=scriptStateOB:AddText({Title="Ice Shrine Activity",Content="Automatic Ice shrine is off."})
+		task.spawn(function()
+			while isCurrentRun()do
+				local good,view=pcall(iceEngine.Step)
+				if good and view.available then
+					local left=math.floor(view.remaining or 0)
+					describe(iceBuff,view.active and (view.buffName.." on "..tostring(view.state.Egg)..string.format(" | %02d:%02d:%02d",left//3600,(left%3600)//60,left%60))or"No active blessing")
+					describe(iceProgress,tostring(math.floor(view.xp)).." / "..view.required.." XP")
+				end
+				describe(iceActivity,good and view.activity or"Shrine data updating; retrying shortly.")
+				task.wait(0.5)
+			end
+		end)
+	end
 end
 -- HALLOWEEN_SHRINE_END
 

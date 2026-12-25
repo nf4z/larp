@@ -1,6 +1,9 @@
 -- Shared policy for both hubs. The game owns XP, buffs, costs and expiry timestamps.
 return function(context)
     local definition=context.Definition
+    -- The Halloween and Ice shrines share one protocol; only the names differ, and the Ice
+    -- Shrine's claim also names the egg.
+    local key,label=context.Key or "HalloweenShrine",context.Label or "Halloween"
     local catalog,byId={},{}
     for _,entry in ipairs(definition and definition.Potions or {})do
         if type(entry.Item)=="table" and entry.Item.Type=="Potion" and (tonumber(entry.XP) or 0)>0 then
@@ -32,12 +35,12 @@ return function(context)
     local pending,nextAction=nil,-math.huge
     local function read()
         local config=context.Config()
-        local view={available=false,enabled=config.enabled==true,activity="Waiting for Halloween shrine data."}
+        local view={available=false,enabled=config.enabled==true,activity="Waiting for "..label.." shrine data."}
         if not definition or (tonumber(definition.Duration) or 0)<=0 or (tonumber(definition.XPRequired) or 0)<=0 then
-            view.activity="Halloween shrine is unavailable in this server.";return view
+            view.activity=label.." shrine is unavailable in this server.";return view
         end
         local ok,data=pcall(context.Profile.Get,context.Profile)
-        local state=ok and type(data)=="table" and data.HalloweenShrine
+        local state=ok and type(data)=="table" and data[key]
         if type(state)~="table" or tonumber(state.StartTime)==nil or tonumber(state.XPOffered)==nil then return view end
         local start=tonumber(state.StartTime)
         local buff=state.Buff
@@ -62,7 +65,7 @@ return function(context)
         view.xp=math.max(0,tonumber(state.XPOffered));view.required=definition.XPRequired
         view.selected=selected;view.owned=owned
         view.needed=selected and math.max(0,math.ceil((view.required-view.xp)/selected.xp)) or 0
-        view.activity=view.enabled and "Ready to renew."or"Automatic Halloween shrine is off."
+        view.activity=view.enabled and "Ready to renew."or"Automatic "..label.." shrine is off."
         return view
     end
     local function step()
@@ -96,16 +99,16 @@ return function(context)
             end
             if not context.Active() or context.Config().enabled~=true then return view end
             pending={action="reroll",buff=view.buff,at=context.Now()};nextAction=context.Now()+1
-            local ok=pcall(context.Fire,"RerollHalloweenShrine")
+            local ok=pcall(context.Fire,"Reroll"..key)
             if not ok then pending=nil;nextAction=context.Now()+5 end
             view.activity="Rerolling toward selected buffs.";return view
         end
         if view.xp>=view.required then
             if not context.Active() or context.Config().enabled~=true then return view end
             pending={action="claim",start=view.start,buff=view.buff,at=context.Now()};nextAction=context.Now()+1
-            local ok=pcall(context.Fire,"ClaimHalloweenShrineBuff")
+            local ok=pcall(context.Fire,"Claim"..key.."Buff",config.egg)
             if not ok then pending=nil;nextAction=context.Now()+5 end
-            view.activity="Claiming the Halloween blessing.";return view
+            view.activity="Claiming the "..label.." blessing.";return view
         end
         if not view.selected then view.activity="Choose a donation potion.";return view end
         local amount=math.min(view.owned,view.needed)
@@ -113,7 +116,7 @@ return function(context)
         if not context.Active() or context.Config().enabled~=true then return view end
         pending={action="donate",xp=view.xp,at=context.Now()};nextAction=context.Now()+1
         local item=view.selected.item
-        local ok,accepted=pcall(context.Invoke,"DonateToHalloweenShrine",item.Name,item.Level,amount)
+        local ok,accepted=pcall(context.Invoke,"DonateTo"..key,item.Name,item.Level,amount)
         if not ok or accepted~=true then
             pending=nil;nextAction=context.Now()+5;view.activity="Donation rejected; retrying shortly."
         else view.activity="Donated "..amount.."; waiting for updated XP."end

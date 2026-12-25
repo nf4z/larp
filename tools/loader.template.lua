@@ -136,10 +136,26 @@ local function canUseCoreGui()
 end
 -- Always: Rayfield also needs the full level (seen: "cannot access 'Instance'" in its
 -- locale setup) even on threads that can already reach CoreGui.
-do
-	for _, setIdentity in ipairs({ rawget(originalEnv, "setthreadidentity") or setthreadidentity,
-		rawget(originalEnv, "set_thread_identity") or set_thread_identity, rawget(originalEnv, "setidentity") or setidentity }) do
-		if type(setIdentity) == "function" and pcall(setIdentity, 8) then break end
+-- Loading a game module can also leave this thread at the game's lower level, so the next
+-- block could not create UI (seen: Fishing right after Boss). The level is put back after
+-- every require and raised again before every block.
+local setIdentity, getIdentity
+for _, candidate in ipairs({ rawget(originalEnv, "setthreadidentity") or setthreadidentity or false,
+	rawget(originalEnv, "set_thread_identity") or set_thread_identity or false, rawget(originalEnv, "setidentity") or setidentity or false }) do
+	if type(candidate) == "function" and pcall(candidate, 8) then setIdentity = candidate; break end
+end
+for _, candidate in ipairs({ rawget(originalEnv, "getthreadidentity") or getthreadidentity or false,
+	rawget(originalEnv, "get_thread_identity") or get_thread_identity or false, rawget(originalEnv, "getidentity") or getidentity or false }) do
+	if type(candidate) == "function" and pcall(candidate) then getIdentity = candidate; break end
+end
+if setIdentity then
+	local gameRequire = originalEnv.require
+	environment.require = function(module)
+		local level = getIdentity and tonumber(getIdentity()) or 8
+		local result = table.pack(pcall(gameRequire, module))
+		pcall(setIdentity, level)
+		if not result[1] then error(result[2], 0) end
+		return table.unpack(result, 2, result.n)
 	end
 end
 -- Startup progress in LarpLiteBoot_<UserId>.txt: shows which block a stalled start is stuck in.
@@ -157,6 +173,7 @@ for index, step in ipairs(steps) do
 	local block = blocks[step[2]]
 	blocks[step[2]] = nil
 	bootNote("running " .. step[1] .. " block " .. step[2] .. " (" .. index .. "/" .. #steps .. ")")
+	if setIdentity then pcall(setIdentity, 8) end
 	local ok, err = xpcall(block, function(message) return tostring(message) .. string.char(10) .. debug.traceback() end)
 	remaining[step[1]]-=1
 	if remaining[step[1]]==0 then compiledModules[step[1]]=nil;modules[step[1]]=nil;remaining[step[1]]=nil end

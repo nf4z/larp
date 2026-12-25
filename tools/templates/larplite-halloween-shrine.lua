@@ -55,5 +55,60 @@ __HALLOWEEN_ENGINE__
 			task.wait(0.5)
 		end
 	end)
+
+	-- Ice Shrine (Christmas): the same protocol, plus the egg the blessing is for.
+	do
+		local iceOk,ice=pcall(function()return require(ReplicatedStorage.Shared.Shrines.IceShrine)end)
+		if not iceOk then ice=nil end
+		local saved=activeStates.BGSI_Lite_SavedConfigValue or function()end
+		if type(Config.autoIceShrine)~="boolean"then Config.autoIceShrine=saved("autoIceShrine")==true end
+		if type(Config.iceShrineReroll)~="boolean"then Config.iceShrineReroll=saved("iceShrineReroll")==true end
+		if type(Config.iceShrinePotion)~="string"then Config.iceShrinePotion=saved("iceShrinePotion")or"Mythic/7"end
+		if type(Config.iceShrineEgg)~="string"then Config.iceShrineEgg=saved("iceShrineEgg")or"Super Xmas Egg"end
+		if type(Config.iceShrineTargets)~="table"then Config.iceShrineTargets=saved("iceShrineTargets")or{"Infinity"}end
+		local iceEngine=makeEngine({Key="IceShrine",Label="Ice",Definition=ice,Profile=profileStore,ItemUtil=itemUtil,
+			Config=function()return {enabled=Config.autoIceShrine==true and Config.safeMode~=true,potion=Config.iceShrinePotion,
+				egg=Config.iceShrineEgg,reroll=Config.iceShrineReroll==true,targets=Config.iceShrineTargets}end,
+			Active=isCurrentRun,Now=tick,Time=getCurrentTimestamp,
+			Invoke=function(...)return remoteFunction:InvokeServer(...)end,
+			Fire=function(...)return activeStates.BGSI_Lite_FireGameRemote(...)end,
+			RerollCost=sharedConstants and sharedConstants.ShrineRerollCost,
+		})
+		scriptStateOB:AddSection("Ice Shrine")
+		local iceBuff=scriptStateOB:AddText({Title="Ice Blessing",Content="Loading..."})
+		local iceProgress=scriptStateOB:AddText({Title="Ice Shrine XP",Content="Loading..."})
+		local iceValues,iceIds,iceTitles={},{},{}
+		for _,entry in ipairs(iceEngine.Catalog)do
+			table.insert(iceValues,entry.title);iceIds[entry.title]=entry.id;iceTitles[entry.id]=entry.title
+		end
+		scriptStateOB:AddDropdown("IceShrineEgg",{Title="Ice Shrine Egg",Values=ice and ice.EggNames or {Config.iceShrineEgg},Default=Config.iceShrineEgg,Search=true,
+			Callback=function(value)if type(value)=="string"then Config.iceShrineEgg=value;saveConfig()end end})
+		local icePotion=scriptStateOB:AddDropdown("IceShrinePotion",{Title="Ice Donation Potion",Values=#iceValues>0 and iceValues or {"(Unavailable)"},Default=iceTitles[Config.iceShrinePotion],Search=true,
+			Callback=function(value)if iceIds[value]then Config.iceShrinePotion=iceIds[value];saveConfig()end end})
+		icePotion.FleetValueTransform=function(id)return iceTitles[id]end
+		scriptStateOB:AddToggle("AutoIceShrine",{Title="Auto Ice Shrine",Default=Config.autoIceShrine,
+			Description="Donates the potion, claims the blessing for the egg, then waits out its 12 hours.",
+			Callback=function(value)Config.autoIceShrine=value==true;saveConfig()end})
+		scriptStateOB:AddDropdown("IceShrineTargets",{Title="Ice Target Buffs",Values=ice and ice.BuffNames or {},
+			Default=iceEngine.NormalizeTargets(Config.iceShrineTargets),Multi=true,
+			Description="Stops on any selected buff. An empty selection pauses rerolls.",
+			Callback=function(value)Config.iceShrineTargets=iceEngine.NormalizeTargets(value);saveConfig()end})
+		scriptStateOB:AddToggle("IceShrineReroll",{Title="Reroll Ice Buff",Default=Config.iceShrineReroll,
+			Description="Uses Shrine Tickets until any selected target buff lands.",
+			Callback=function(value)Config.iceShrineReroll=value==true;saveConfig()end})
+		local iceActivity=scriptStateOB:AddText({Title="Ice Shrine Activity",Content="Automatic Ice shrine is off."})
+		task.spawn(function()
+			while isCurrentRun()do
+				local good,view=pcall(iceEngine.Step)
+				if good and view.available then
+					local left=math.floor(view.remaining or 0)
+					describe(iceBuff,view.active and (view.buffName.." on "..tostring(view.state.Egg)..string.format(" | %02d:%02d:%02d",left//3600,(left%3600)//60,left%60))or"No active blessing")
+					describe(iceProgress,tostring(math.floor(view.xp)).." / "..view.required.." XP")
+				end
+				describe(iceActivity,good and view.activity or"Shrine data updating; retrying shortly.")
+				task.wait(0.5)
+			end
+		end)
+	end
 end
 -- HALLOWEEN_SHRINE_END
