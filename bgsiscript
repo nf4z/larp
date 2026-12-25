@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 95 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 96 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 95 then
+if prior and prior.Starting and prior.Revision == 96 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 95, ScriptVersion = "v184", State = private}
+local runtime = {Starting = true, Revision = 96, ScriptVersion = "v185", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -809,6 +809,8 @@ local function applyBgsiSettings()
     -- Hatching extras
     set("eggs", "autoSpamE", bool(hatching.SPAM_E))
     set("eggs", "auto4x", bool(hatching.AUTO_5X_EGG))
+    set("eggs", "hopLuckEgg", bool(hatching.HOP_FOR_LUCK_EGG))
+    if hatching.HOP_FOR_LUCK_EGG == true and hatching.AUTO_5X_EGG == nil then set("eggs", "auto4x", true) end
 
     -- Webhook extras and activity notifications
     set("webhook", "showPetStats", bool(webhook.SHOW_PET_STATS))
@@ -8961,7 +8963,7 @@ end
 -- ======================================
 EggsTab:Section({ Title = "------- Special Eggs -------" })
 
-EggsTab:Toggle({
+private.LuckEggToggle = EggsTab:Toggle({
     Title = "Auto 5x Egg",
     Desc = "Hatches the summoned 5x luck egg the moment it spawns",
     Value = fourXEnabled,
@@ -9023,6 +9025,158 @@ EggsTab:Toggle({
         end
     end,
 })
+
+-- Hop servers until a summoned egg is up (shared_src/egg-hopper.lua).
+do
+    local HttpService = game:GetService("HttpService")
+    local TeleportService = game:GetService("TeleportService")
+    local hopFile = "QtrzipHop_" .. tostring(player.UserId) .. ".json"
+    EggsTab:Toggle({
+        Title = "Server Hop For 5x / Admin Egg",
+        Desc = "Keeps changing servers until an admin abuse, 4x or 5x egg is up, hatches it, then hops again when it's gone.",
+        Value = eggSettings.hopLuckEgg == true,
+        Callback = function(v)
+            eggSettings.hopLuckEgg = v == true
+            getgenv().HubSettings.eggs = eggSettings
+            saveHubSettings()
+            -- Finding the egg is no use without hatching it.
+            if v and not fourXEnabled and private.LuckEggToggle then private.LuckEggToggle:Set(true) end
+        end,
+    })
+    local hopStatus = EggsTab:Paragraph({Title = "Server Hop Status", Desc = "Server hop is off."})
+    local lastText, busySince
+    local hopper = (function()
+-- Server hopping until a summoned luck egg (admin 4x / 5x...) is up. Servers without one are
+-- skipped for 10 minutes, since an egg can still be summoned there later.
+return function(ctx)
+    local H={}
+    local WAIT,FORGET=12,600
+    local arrived,hopAt,failures=ctx.Clock(),0,0
+    local seen=ctx.Load() or {}
+    local pending
+    local function prune()
+        for id,at in pairs(seen) do if type(at)~="number" or ctx.Time()-at>FORGET or at>ctx.Time()+5 then seen[id]=nil end end
+    end
+    local function mark(id) prune();seen[id]=ctx.Time();ctx.Save(seen) end
+    local function pick()
+        local cursor
+        for _=1,5 do
+            local ok,page=pcall(ctx.Page,cursor)
+            if not ok or type(page)~="table" or type(page.data)~="table" then return nil,"failed" end
+            local open={}
+            for _,server in ipairs(page.data) do
+                if type(server.id)=="string" and server.id~=ctx.JobId and not seen[server.id]
+                    and (tonumber(server.playing) or 0)<(tonumber(server.maxPlayers) or 0)-1 then table.insert(open,server.id) end
+            end
+            if #open>0 then return open[math.random(1,#open)] end
+            cursor=page.nextPageCursor
+            if type(cursor)~="string" or cursor=="" then break end
+        end
+        return nil,"none"
+    end
+    -- The teleport was refused (server full or gone): try another one soon.
+    function H.Failed()
+        if not pending then return end
+        pending=nil;hopAt=ctx.Clock()+4
+    end
+    function H.Step()
+        if not ctx.Enabled() then arrived=ctx.Clock();pending=nil;return "off" end
+        local egg=ctx.Egg()
+        if egg then
+            arrived=ctx.Clock();pending=nil;failures=0
+            ctx.Say("Found "..tostring(egg)..". Staying here until it's gone.")
+            return "found"
+        end
+        if not ctx.Ready() then arrived=ctx.Clock();return "loading" end
+        local left=WAIT-(ctx.Clock()-arrived)
+        if left>0 then ctx.Say("No luck egg yet. Hopping in "..math.ceil(left).."s.");return "waiting" end
+        if ctx.Clock()<hopAt then return "waiting" end
+        if ctx.Busy() then ctx.Say("Finishing hatch webhooks before hopping.");return "busy" end
+        mark(ctx.JobId)
+        local id,reason=pick()
+        if not id and reason=="none" then
+            -- Every server was checked: start over.
+            seen={};mark(ctx.JobId)
+            hopAt=ctx.Clock()+15
+            ctx.Say("Checked every server. Starting over in 15s.")
+            return "restart"
+        end
+        if not id then
+            failures+=1
+            if failures<3 then
+                hopAt=ctx.Clock()+10*failures+ctx.Random()*5
+                ctx.Say("Roblox's server list is busy. Trying again soon.")
+                return "retry"
+            end
+            failures=0
+        else mark(id) end
+        pending=id or "any";hopAt=ctx.Clock()+45
+        ctx.Say(id and "Hopping to another server..." or "Rejoining a random server...")
+        ctx.Join(id)
+        return "hop"
+    end
+    return H
+end
+    end)()({
+        JobId = game.JobId, Clock = os.clock, Time = os.time, Random = math.random,
+        Enabled = function() return eggSettings.hopLuckEgg == true end,
+        Egg = function()
+            local egg = runtime.FindLuckEgg()
+            return egg and egg.Title
+        end,
+        Ready = function()
+            return game:IsLoaded() and workspace:FindFirstChild("Rendered") ~= nil and player.Character ~= nil and LocalData:Get() ~= nil
+        end,
+        Busy = function()
+            if not (runtime.HasPendingWebhooks and runtime.HasPendingWebhooks()) then busySince = nil; return false end
+            busySince = busySince or os.clock()
+            return os.clock() - busySince < 45
+        end,
+        Load = function()
+            local ok, value = pcall(function() return HttpService:JSONDecode(readfile(hopFile)) end)
+            return ok and type(value) == "table" and value or nil
+        end,
+        Save = function(value) pcall(function() writefile(hopFile, HttpService:JSONEncode(value)) end) end,
+        Say = function(text)
+            if text == lastText then return end
+            lastText = text
+            pcall(function() hopStatus:SetDesc(text) end)
+            if not text:find("Hopping in", 1, true) then print("[Server Hop] " .. text) end
+        end,
+        Page = function(cursor)
+            local url = "https://games.roblox.com/v1/games/" .. game.PlaceId .. "/servers/Public?sortOrder=Desc&excludeFullGames=true&limit=100"
+            if cursor then url ..= "&cursor=" .. HttpService:UrlEncode(cursor) end
+            return HttpService:JSONDecode(game:HttpGet(url))
+        end,
+        Join = function(id)
+            saveHubSettings()
+            local queue = queue_on_teleport or queueonteleport or (type(syn) == "table" and syn.queue_on_teleport)
+            if type(queue) == "function" and not private.HopQueued then
+                private.HopQueued = true
+                pcall(queue, 'if not game:IsLoaded() then game.Loaded:Wait() end loadstring(game:HttpGet("https://raw.githubusercontent.com/nf4z/larp/main/bgsiscript"))()')
+            end
+            local ok, err = pcall(function()
+                if id then TeleportService:TeleportToPlaceInstance(game.PlaceId, id, player)
+                else TeleportService:Teleport(game.PlaceId, player) end
+            end)
+            if not ok then warn("[Server Hop] " .. tostring(err)); private.HopFailed() end
+        end,
+    })
+    private.HopFailed = function() hopper.Failed() end
+    runtime.Connect(TeleportService.TeleportInitFailed, function(who)
+        if who ~= player or eggSettings.hopLuckEgg ~= true then return end
+        pcall(function() game:GetService("GuiService"):ClearError() end)
+        hopper.Failed()
+    end)
+    task.spawn(function()
+        while runtime.Active ~= false do
+            local ok, state = pcall(hopper.Step)
+            if not ok then warn("[Server Hop] " .. tostring(state)) end
+            if state == "off" and lastText then lastText = nil; pcall(function() hopStatus:SetDesc("Server hop is off.") end) end
+            task.wait(1)
+        end
+    end)
+end
 
 -- ======================================
 -- UI - HATCH SELECTED EGG (DYNAMIC DROPDOWN)
@@ -17468,13 +17622,11 @@ end
         if not ok then warn("[Qtrzip] Dashboard: " .. tostring(reason)) end
     end
 
-    -- Qtrzip Leader fleet. Accounts on this PC share state through workspace files:
-    -- one small record per account (every 3s), one settings file the Leader writes when
-    -- its settings change, and one teleport command file. The Leader is a pinned account
-    -- or the account whose game session started first; that start time survives hub
-    -- reloads, so a reload never hands leadership to an alt. Alts apply Leader settings
-    -- only when they actually differ from their own, and remember what they applied
-    -- across the reload, so applying never loops.
+    -- Qtrzip Leader fleet. Accounts on this PC share state through workspace files: one small
+    -- record per account, the Leader's settings with a tiny revision file beside them, and one
+    -- teleport command file. The Leader is a pinned account or the one that started first; it
+    -- keeps the role through hub reloads and server hops. Election and sync live in
+    -- shared_src/fleet.lua; this part is the UI and the Roblox side.
     do
         local ok, reason = pcall(function()
             if type(readfile) ~= "function" or type(writefile) ~= "function" or type(isfile) ~= "function" then
@@ -17483,223 +17635,336 @@ end
             end
             local player = game:GetService("Players").LocalPlayer
             local teleportService = game:GetService("TeleportService")
-            local PREFIX = "QtrzipFleet_"
             local myId = tostring(player.UserId)
-            local files = {
-                account = PREFIX .. "acct_" .. myId .. ".json",
-                registry = PREFIX .. "registry.json",
-                pin = PREFIX .. "pin.json",
-                settings = PREFIX .. "settings.json",
-                teleport = PREFIX .. "teleport.json",
-                options = PREFIX .. "options_" .. myId .. ".json",
-            }
-            local LIFESPAN = 15 -- seconds without a record update before an account counts as offline
+            local optionsFile, teleportFile = "QtrzipFleet_options_" .. myId .. ".json", "QtrzipFleet_teleport.json"
+            local SOURCE_FILE = "QtrzipFleet_source.lua"
             local SKIP_KEYS = {fleet = true, updates = true}
-
-            local function readJson(path)
-                local good, value = pcall(function()
-                    return isfile(path) and HttpService:JSONDecode(readfile(path)) or nil
-                end)
-                return good and type(value) == "table" and value or nil
-            end
-            local function writeJson(path, value)
-                return pcall(function() writefile(path, HttpService:JSONEncode(value)) end)
-            end
             local function notify(message)
                 pcall(function() WindUI:Notify({Title = "Leader", Content = message}) end)
                 print("[Qtrzip Fleet] " .. message)
             end
 
-            -- Survives hub reloads (getgenv) and re-executes in the same game session (record file).
+            local function readJson(path)
+                local good, value = pcall(function() return isfile(path) and HttpService:JSONDecode(readfile(path)) or nil end)
+                return good and type(value) == "table" and value or nil
+            end
+            -- Survives hub reloads (getgenv), and server hops or rejoins (record file).
             local session = actualGlobals.QtrzipFleetSession
             if type(session) ~= "table" or session.jobId ~= game.JobId then
-                local previous = readJson(files.account)
+                local previous = readJson("QtrzipFleet_acct_" .. myId .. ".json")
                 local startedAt = os.time()
-                if previous and previous.jobId == game.JobId and os.time() - (tonumber(previous.lastSeen) or 0) < 120 then
+                if previous and os.time() - (tonumber(previous.lastSeen) or 0) < 120 then
                     startedAt = tonumber(previous.startedAt) or startedAt
                 end
                 session = {jobId = game.JobId, startedAt = startedAt, appliedRev = tonumber(previous and previous.appliedRev) or 0}
                 actualGlobals.QtrzipFleetSession = session
             end
-            local options = readJson(files.options) or {}
+            local options = readJson(optionsFile) or {}
             options.follow = options.follow ~= false
             options.autoPush = options.autoPush ~= false
-            local role, leaderId, roster, rosterKey = "solo", nil, {}, ""
-            local stopped, lastPushed, pendingSignature, pendingSince = false, nil, nil, 0
+            local stopped, applying, busySince = false, false, nil
             local lastTeleport, selected
             local statusRow, handoverDropdown, leaderTab
 
-            -- Same settings give the same signature on every account (keys sorted).
-            local function canonical(value)
-                if type(value) ~= "table" then return HttpService:JSONEncode(value) end
-                local keys = {}
-                for key in pairs(value) do table.insert(keys, key) end
-                table.sort(keys, function(x, y) return tostring(x) < tostring(y) end)
-                local parts = {}
-                for _, key in ipairs(keys) do table.insert(parts, tostring(key) .. "=" .. canonical(value[key])) end
-                return "{" .. table.concat(parts, ",") .. "}"
-            end
-            local function syncedSettings()
-                local copy = {}
-                for key, value in pairs(private.HubSettings or {}) do
-                    if not SKIP_KEYS[key] then copy[key] = value end
+            -- The hub source for a reload: one account downloads it, the rest read the copy.
+            local function hubSource()
+                local function usable(text)
+                    if type(text) ~= "string" or #text < 10000 then return nil end
+                    if tonumber(text:match('Revision = (%d+), ScriptVersion = "v%d+"')) ~= runtime.Revision then return nil end
+                    return originalLoadstring(text, "@qtrzip/fleet-reload")
                 end
-                return copy, canonical(copy)
-            end
-            local function writeRecord()
-                writeJson(files.account, {
-                    id = myId, name = player.Name, jobId = game.JobId, placeId = game.PlaceId,
-                    startedAt = session.startedAt, lastSeen = os.time(), role = role,
-                    follow = options.follow, appliedRev = session.appliedRev, version = runtime.ScriptVersion,
-                })
-            end
-
-            -- Account ids: the registry plus any record files (listed only every 15s).
-            local knownIds, lastListAt = {[myId] = true}, 0
-            local function refreshIds()
-                for _, id in ipairs((readJson(files.registry) or {}).ids or {}) do knownIds[tostring(id)] = true end
-                if type(listfiles) == "function" then
-                    for _, folder in ipairs({"", "."}) do
-                        local good, list = pcall(listfiles, folder)
-                        for _, path in ipairs(good and type(list) == "table" and list or {}) do
-                            local id = tostring(path):match("QtrzipFleet_acct_(%d+)%.json$")
-                            if id then knownIds[id] = true end
-                        end
-                    end
-                end
-                local ids = {}
-                for id in pairs(knownIds) do table.insert(ids, id) end
-                table.sort(ids)
-                writeJson(files.registry, {ids = ids})
-            end
-
-            local function refreshRoster()
-                local now, live = os.time(), {}
-                for id in pairs(knownIds) do
-                    local entry = id == myId and {name = player.Name, startedAt = session.startedAt, lastSeen = now, follow = options.follow}
-                        or readJson(PREFIX .. "acct_" .. id .. ".json")
-                    if entry and entry.stopped ~= true and now - (tonumber(entry.lastSeen) or 0) <= LIFESPAN then
-                        table.insert(live, {id = id, name = tostring(entry.name or id),
-                            startedAt = tonumber(entry.startedAt) or now, follow = entry.follow ~= false})
-                    end
-                end
-                table.sort(live, function(a, b)
-                    if a.startedAt ~= b.startedAt then return a.startedAt < b.startedAt end
-                    return tonumber(a.id) < tonumber(b.id)
+                local good, text = pcall(function() return isfile(SOURCE_FILE) and readfile(SOURCE_FILE) end)
+                local chunk = good and usable(text)
+                if chunk then return chunk end
+                good, text = pcall(function()
+                    return game:HttpGet("https://raw.githubusercontent.com/nf4z/larp/main/releases/bgsiscript/"
+                        .. runtime.ScriptVersion .. "-r" .. runtime.Revision .. ".lua", true)
                 end)
-                roster = live
-                local pin = readJson(files.pin)
-                leaderId = nil
-                if #live >= 2 then
-                    for _, entry in ipairs(live) do
-                        if pin and tostring(pin.id) == entry.id then leaderId = entry.id break end
+                chunk = good and usable(text)
+                if chunk then pcall(writefile, SOURCE_FILE, text) end
+                return chunk
+            end
+
+            local fleet = (function()
+-- Fleet election and settings sync over shared workspace files. No Roblox calls: everything
+-- comes in through ctx, so several accounts can be simulated in one test.
+return function(ctx)
+    local PREFIX="QtrzipFleet_"
+    local ONLINE=25       -- seconds without an update before an account shows as offline
+    local GRACE=120       -- a hopping or rejoining account keeps its place this long
+    local STOP_GRACE=30   -- a hub reload marks the account stopped for a moment
+    local me=tostring(ctx.MyId)
+    local session=ctx.Session
+    local F={Role="solo",LeaderId=nil,Roster={}}
+    local known,records={[me]=true},{}
+    local files={registry=PREFIX.."registry.json",pin=PREFIX.."pin.json",settings=PREFIX.."settings.json",
+        rev=PREFIX.."rev.json",account=PREFIX.."acct_"..me..".json"}
+    F.Files=files
+
+    function F.Read(path)
+        local ok,value=pcall(function() local text=ctx.Read(path);return text and ctx.Decode(text) end)
+        return ok and type(value)=="table" and value or nil
+    end
+    function F.Write(path,value) return (pcall(function() ctx.Write(path,ctx.Encode(value)) end)) end
+
+    -- Same settings give the same signature on every account: keys sorted, empty tables ignored
+    -- (tabs create those as they load).
+    local function canonical(value)
+        if type(value)~="table" then return ctx.Encode(value) end
+        local keys,parts={},{}
+        for key in pairs(value) do table.insert(keys,key) end
+        table.sort(keys,function(a,b) return tostring(a)<tostring(b) end)
+        for _,key in ipairs(keys) do
+            local text=canonical(value[key])
+            if text~="{}" then table.insert(parts,tostring(key).."="..text) end
+        end
+        return "{"..table.concat(parts,",").."}"
+    end
+    F.Canonical=canonical
+
+    function F.WriteRecord(stopped)
+        local record={id=me,name=ctx.Name,jobId=ctx.JobId,placeId=ctx.PlaceId,startedAt=session.startedAt,
+            lastSeen=ctx.Time(),role=F.Role,follow=ctx.Follow(),appliedRev=session.appliedRev,version=ctx.Version,stopped=stopped or nil}
+        records[me]=record
+        F.Write(files.account,record)
+    end
+    function F.RefreshIds()
+        local registry=F.Read(files.registry)
+        local listed={}
+        for _,id in ipairs(registry and registry.ids or {}) do listed[tostring(id)]=true;known[tostring(id)]=true end
+        for _,path in ipairs(ctx.List() or {}) do
+            local id=tostring(path):match("QtrzipFleet_acct_(%d+)%.json$")
+            if id then known[id]=true end
+        end
+        local missing=false
+        for id in pairs(known) do if not listed[id] then missing=true end end
+        -- Only written when it lacks someone; everyone rewriting it was a constant collision.
+        if missing then
+            local ids={}
+            for id in pairs(known) do table.insert(ids,id) end
+            table.sort(ids)
+            F.Write(files.registry,{ids=ids})
+        end
+    end
+    local function refresh(id)
+        if id==me then return end
+        -- A read that lands in the middle of a write fails: keep the last good record, which
+        -- goes stale by itself if the account is really gone.
+        local fresh=F.Read(PREFIX.."acct_"..id..".json")
+        if fresh then records[id]=fresh end
+    end
+    local function age(record) return ctx.Time()-(tonumber(record.lastSeen) or 0) end
+    local function eligible(record) return record~=nil and age(record)<=(record.stopped and STOP_GRACE or GRACE) end
+
+    local pin,rosterKey,roleAt=nil,"",ctx.Clock()
+    -- full: read every record. Otherwise only the Leader's, which is all an alt needs.
+    function F.Refresh(full)
+        local good=F.Read(files.pin)
+        if good then pin=good end
+        if not full and F.LeaderId then
+            refresh(F.LeaderId)
+            if pin and known[tostring(pin.id)] then refresh(tostring(pin.id)) end
+            full=not eligible(records[F.LeaderId])
+        end
+        if full then for id in pairs(known) do refresh(id) end end
+        local able,roster={},{}
+        for id in pairs(known) do
+            local record=records[id]
+            if eligible(record) then
+                local entry={id=id,name=tostring(record.name or id),startedAt=tonumber(record.startedAt) or 0,follow=record.follow~=false}
+                table.insert(able,entry)
+                if not record.stopped and (id==me or age(record)<=ONLINE+(full and 0 or 60)) then table.insert(roster,entry) end
+            end
+        end
+        local function order(a,b)
+            if a.startedAt~=b.startedAt then return a.startedAt<b.startedAt end
+            return tonumber(a.id)<tonumber(b.id)
+        end
+        table.sort(able,order);table.sort(roster,order)
+        local leader
+        if #able>=2 then
+            for _,entry in ipairs(able) do if pin and tostring(pin.id)==entry.id then leader=entry.id end end
+            leader=leader or able[1].id
+        end
+        F.LeaderId,F.Roster=leader,roster
+        local role=not leader and "solo" or leader==me and "master" or "alt"
+        if role~=F.Role then
+            F.Role=role;roleAt=ctx.Clock()
+            F.WriteRecord()
+            ctx.RoleChanged(role)
+        end
+        local parts={leader or "-"}
+        for _,entry in ipairs(roster) do table.insert(parts,entry.id..(entry.follow and "+" or "-")) end
+        local key=table.concat(parts,",")
+        local changed=key~=rosterKey
+        rosterKey=key
+        return changed
+    end
+
+    -- Leader: publish once the settings have been still for 4 s, so a burst of changes is one reload.
+    local pushed,pending,pendingAt=nil,nil,0
+    function F.Push(force)
+        if F.Role~="master" then return false end
+        if not force and ctx.Clock()-roleAt<10 then return false end
+        local config=ctx.Settings()
+        if not config then return false end
+        local signature=canonical(config)
+        if not force then
+            if signature==pushed then return false end
+            if signature~=pending then pending,pendingAt=signature,ctx.Clock();return false end
+            if ctx.Clock()-pendingAt<4 then return false end
+        end
+        local previous=F.Read(files.settings)
+        if not force and previous and previous.signature==signature and tostring(previous.from)==me then pushed=signature;return false end
+        local rev=math.max(ctx.Time()*1000,(tonumber(previous and previous.rev) or 0)+1,(tonumber(session.appliedRev) or 0)+1)
+        if not F.Write(files.settings,{rev=rev,from=me,at=ctx.Time(),signature=signature,config=config}) then return false end
+        F.Write(files.rev,{rev=rev,from=me})
+        pushed=signature
+        session.appliedRev=rev
+        F.WriteRecord()
+        return true
+    end
+
+    -- Alt: one small file says whether there is anything new. Reloads are spread out and at
+    -- least 30 s apart, and jump straight to the newest settings.
+    local dueRev,dueAt
+    local function done(rev) session.appliedRev=rev;dueRev=nil;F.WriteRecord() end
+    function F.Pull()
+        if F.Role~="alt" or not ctx.Follow() then dueRev=nil;return false end
+        local head=F.Read(files.rev)
+        local rev=head and tonumber(head.rev) or 0
+        if tostring(head and head.from)~=F.LeaderId or rev<=session.appliedRev then return false end
+        if not dueRev then
+            local count=0
+            for _ in pairs(known) do count+=1 end
+            dueAt=math.max(ctx.Clock()+ctx.Random()*math.min(30,count*0.5),(session.reloadedAt or -math.huge)+30)
+        end
+        dueRev=rev
+        if ctx.Clock()<dueAt or ctx.Busy() then return false end
+        local payload=F.Read(files.settings)
+        if not payload or type(payload.config)~="table" or tostring(payload.from)~=F.LeaderId or (tonumber(payload.rev) or 0)<rev then return false end
+        rev=tonumber(payload.rev)
+        if canonical(ctx.Settings() or {})==canonical(payload.config) then done(rev);return false end
+        local start=ctx.Prepare(payload.config)
+        if not start then dueAt=ctx.Clock()+30;return false end
+        session.reloadedAt=ctx.Clock()
+        done(rev)
+        start()
+        return true
+    end
+
+    -- One pass; the caller runs it about once a second.
+    local at={record=-math.huge,ids=-math.huge,leader=-math.huge,full=-math.huge,sync=-math.huge}
+    local function due(name,seconds)
+        if ctx.Clock()-at[name]<seconds then return false end
+        at[name]=ctx.Clock();return true
+    end
+    function F.Step()
+        local alt=F.Role=="alt"
+        if due("record",5) then F.WriteRecord() end
+        if due("ids",alt and 60 or 15) then F.RefreshIds() end
+        local changed=false
+        if due("full",alt and 45 or 5) then at.leader=ctx.Clock();changed=F.Refresh(true)
+        elseif alt and due("leader",4) then changed=F.Refresh(false) end
+        if due("sync",2) then
+            if F.Role=="master" and ctx.AutoPush() then F.Push(false) else F.Pull() end
+        end
+        return changed
+    end
+    return F
+end
+            end)()({
+                MyId = myId, Name = player.Name, JobId = game.JobId, PlaceId = game.PlaceId, Version = runtime.ScriptVersion,
+                Session = session, Time = os.time, Clock = os.clock, Random = math.random,
+                Encode = function(value) return HttpService:JSONEncode(value) end,
+                Decode = function(text) return HttpService:JSONDecode(text) end,
+                Read = function(path) return isfile(path) and readfile(path) or nil end,
+                Write = function(path, text) writefile(path, text) end,
+                List = function()
+                    if type(listfiles) ~= "function" then return nil end
+                    local good, list = pcall(listfiles, "")
+                    if not good or type(list) ~= "table" or #list == 0 then good, list = pcall(listfiles, ".") end
+                    return good and type(list) == "table" and list or nil
+                end,
+                Follow = function() return options.follow end,
+                AutoPush = function() return options.autoPush end,
+                Settings = function()
+                    if type(private.HubSettings) ~= "table" then return nil end
+                    local copy = {}
+                    for key, value in pairs(private.HubSettings) do
+                        if not SKIP_KEYS[key] then copy[key] = value end
                     end
-                    leaderId = leaderId or live[1].id
-                end
-                local nextRole = not leaderId and "solo" or (leaderId == myId and "master" or "alt")
-                if nextRole ~= role then
-                    role = nextRole
-                    lastPushed = nil
-                    writeRecord()
+                    return copy
+                end,
+                Busy = function()
+                    if runtime.UpdateQueued then return true end
+                    if not (runtime.HasPendingWebhooks and runtime.HasPendingWebhooks()) then busySince = nil; return false end
+                    busySince = busySince or os.clock()
+                    return os.clock() - busySince < 30
+                end,
+                RoleChanged = function(role)
                     notify(role == "master" and "This account is now the Leader." or
                         role == "solo" and "Waiting for another account." or "Following the Leader.")
-                end
-                local parts = {leaderId or "-"}
-                for _, entry in ipairs(live) do table.insert(parts, entry.id .. (entry.follow and "+" or "-")) end
-                local key = table.concat(parts, ",")
-                local changed = key ~= rosterKey
-                rosterKey = key
-                return changed
-            end
+                end,
+                -- Toggle callbacks hold their own settings tables, so a reload is how every
+                -- setting takes effect. The settings are handed over directly: all accounts share
+                -- qtrzip_settings.json, and another one may have just saved over it.
+                Prepare = function(config)
+                    local chunk = hubSource()
+                    if not chunk then
+                        warn("[Qtrzip Fleet] Couldn't load the hub to apply the Leader's settings; trying again soon.")
+                        return nil
+                    end
+                    local nextSettings = {}
+                    for key, value in pairs(config) do nextSettings[key] = value end
+                    for key in pairs(SKIP_KEYS) do nextSettings[key] = private.HubSettings and private.HubSettings[key] end
+                    return function()
+                        applying = true
+                        notify("Applying the Leader's settings.")
+                        -- The original scheduler: unloading cancels the hub's own threads.
+                        realTask.defer(function()
+                            if not runtime.Active then return end
+                            runtime.Unload()
+                            pcall(function() writefile("qtrzip_settings.json", HttpService:JSONEncode(nextSettings)) end)
+                            actualGlobals._BGSI_UpdateSettings = {revision = runtime.Revision, settings = nextSettings}
+                            local okReload, errReload = pcall(chunk)
+                            actualGlobals._BGSI_UpdateSettings = nil
+                            if not okReload then warn("[Qtrzip Fleet] Reload failed: " .. tostring(errReload)) end
+                        end)
+                    end
+                end,
+            })
 
             local function updateStatus()
                 if statusRow and statusRow.SetDesc then
                     local lines, leaderName = {}, "None"
-                    for _, entry in ipairs(roster) do
-                        if entry.id == leaderId then leaderName = entry.name end
-                        table.insert(lines, entry.name .. (entry.id == leaderId and " [Leader]" or " [Alt]")
-                            .. (entry.id == myId and " (you)" or "")
-                            .. (entry.id ~= leaderId and (entry.follow and " | following" or " | independent") or ""))
+                    for _, entry in ipairs(fleet.Roster) do
+                        if entry.id == fleet.LeaderId then leaderName = entry.name end
+                        if #lines < 40 then
+                            table.insert(lines, entry.name .. (entry.id == fleet.LeaderId and " [Leader]" or " [Alt]")
+                                .. (entry.id == myId and " (you)" or "")
+                                .. (entry.id ~= fleet.LeaderId and (entry.follow and " | following" or " | independent") or ""))
+                        end
                     end
-                    statusRow:SetDesc("Role: " .. (role == "master" and "Leader" or role == "alt" and "Alt" or "Solo")
-                        .. " | Leader: " .. leaderName .. "\n" .. (#lines == 0 and "No accounts online" or table.concat(lines, "\n")))
+                    if #fleet.Roster > #lines then table.insert(lines, "+" .. (#fleet.Roster - #lines) .. " more") end
+                    statusRow:SetDesc("Role: " .. (fleet.Role == "master" and "Leader" or fleet.Role == "alt" and "Alt" or "Solo")
+                        .. " | Leader: " .. leaderName .. " | Online: " .. #fleet.Roster .. "\n" .. table.concat(lines, "\n"))
                 end
                 if handoverDropdown then
                     local names = {"Select account"}
-                    for _, entry in ipairs(roster) do
+                    for _, entry in ipairs(fleet.Roster) do
                         if entry.id ~= myId then table.insert(names, entry.name) end
                     end
                     pcall(function() handoverDropdown:Refresh(names) end)
                 end
             end
 
-            -- Leader: write settings once they have been unchanged for 1.5s (no write per keystroke).
-            local function push(force)
-                if role ~= "master" then return false end
-                local copy, signature = syncedSettings()
-                if not force then
-                    if signature == lastPushed then return false end
-                    if signature ~= pendingSignature then pendingSignature, pendingSince = signature, os.clock() return false end
-                    if os.clock() - pendingSince < 1.5 then return false end
-                end
-                local previous = readJson(files.settings)
-                if not force and previous and previous.signature == signature then lastPushed = signature return false end
-                local revision = math.max(os.time() * 1000, (tonumber(previous and previous.rev) or 0) + 1)
-                if not writeJson(files.settings, {rev = revision, from = myId, at = os.time(), signature = signature, config = copy}) then return false end
-                lastPushed = signature
-                session.appliedRev = revision
-                writeRecord()
-                return true
-            end
-
-            -- Alt: apply a newer Leader revision. Equal settings are only marked as applied.
-            local applying = false
-            local function pull()
-                if role ~= "alt" or not options.follow or applying then return end
-                local payload = readJson(files.settings)
-                if not payload or tostring(payload.from) ~= leaderId or type(payload.config) ~= "table" then return end
-                local revision = tonumber(payload.rev) or 0
-                if revision <= session.appliedRev then return end
-                local _, mine = syncedSettings()
-                local theirs = canonical(payload.config)
-                if mine == theirs then
-                    session.appliedRev = revision
-                    writeRecord()
-                    return
-                end
-                applying = true
-                local nextSettings = {}
-                for key, value in pairs(payload.config) do nextSettings[key] = value end
-                for key in pairs(SKIP_KEYS) do nextSettings[key] = private.HubSettings and private.HubSettings[key] end
-                if not writeJson("qtrzip_settings.json", nextSettings) then applying = false return end
-                session.appliedRev = revision
-                writeRecord()
-                -- Toggle callbacks hold their own settings tables, so a reload is how every
-                -- setting takes effect. It happens once per new Leader revision.
-                local sourceOk, source = pcall(function()
-                    return game:HttpGet("https://raw.githubusercontent.com/nf4z/larp/main/bgsiscript", true)
-                end)
-                local chunk = sourceOk and type(source) == "string" and #source > 10000 and originalLoadstring(source, "@qtrzip/fleet-reload")
-                if not chunk then
-                    warn("[Qtrzip Fleet] Settings saved; re-execute bgsiscript to apply them.")
-                    applying = false
-                    return
-                end
-                notify("Applying the Leader's settings.")
-                task.defer(function()
-                    if not runtime.Active then return end
-                    runtime.Unload()
-                    local okReload, errReload = pcall(chunk)
-                    if not okReload then warn("[Qtrzip Fleet] Reload failed: " .. tostring(errReload)) end
-                end)
-            end
-
             local function teleportToLeader()
-                if role ~= "master" then return end
+                if fleet.Role ~= "master" then return end
                 local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
                 if not root then notify("Character is not ready.") return end
                 local targets = {}
-                for _, entry in ipairs(roster) do
+                for _, entry in ipairs(fleet.Roster) do
                     if entry.id ~= myId then table.insert(targets, entry.id) end
                 end
                 if #targets == 0 then notify("No other online accounts.") return end
@@ -17708,12 +17973,12 @@ end
                     from = myId, issuedAt = os.time(), placeId = game.PlaceId, jobId = game.JobId,
                     cframe = {root.CFrame:GetComponents()}, targets = targets,
                 }
-                if writeJson(files.teleport, command) then notify("Teleport sent to " .. #targets .. " account(s).") end
+                if fleet.Write(teleportFile, command) then notify("Teleport sent to " .. #targets .. " account(s).") end
             end
             local function pullTeleport()
-                if role ~= "alt" then return end
-                local command = readJson(files.teleport)
-                if not command or tostring(command.from or "") ~= leaderId
+                if fleet.Role ~= "alt" then return end
+                local command = fleet.Read(teleportFile)
+                if not command or tostring(command.from or "") ~= fleet.LeaderId
                     or math.abs(os.time() - (tonumber(command.issuedAt) or 0)) > 180 then return end
                 local id = tostring(command.id or "")
                 if id == "" or id == lastTeleport or id == actualGlobals.QtrzipFleetLastTeleport then return end
@@ -17756,7 +18021,7 @@ end)
             end
 
             local function buildLeaderTab()
-                if leaderTab or role ~= "master" then return end
+                if leaderTab or fleet.Role ~= "master" then return end
                 leaderTab = Window:Tab({Title = "Leader", Icon = "crown"})
                 leaderTab:Section({Title = "Accounts"})
                 statusRow = leaderTab:Paragraph({Title = "Accounts online", Desc = ""})
@@ -17766,12 +18031,12 @@ end)
                     Value = options.autoPush,
                     Callback = function(value)
                         options.autoPush = value == true
-                        writeJson(files.options, options)
-                        if options.autoPush then push(true) end
+                        fleet.Write(optionsFile, options)
+                        if options.autoPush then fleet.Push(true) end
                     end,
                 })
                 leaderTab:Button({Title = "Sync now", Desc = "Send all current settings to the alts.",
-                    Callback = function() if push(true) then notify("Settings sent.") end end})
+                    Callback = function() if fleet.Push(true) then notify("Settings sent.") end end})
                 leaderTab:Section({Title = "Movement"})
                 leaderTab:Button({Title = "Teleport Accounts to Me", Desc = "Move online alts to your server and position.",
                     Callback = teleportToLeader})
@@ -17779,10 +18044,10 @@ end)
                 handoverDropdown = leaderTab:Dropdown({Title = "Account", Values = {"Select account"}, Value = "Select account",
                     Callback = function(value) selected = value end})
                 leaderTab:Button({Title = "Hand over", Callback = function()
-                    if role ~= "master" then return end
-                    for _, entry in ipairs(roster) do
+                    if fleet.Role ~= "master" then return end
+                    for _, entry in ipairs(fleet.Roster) do
                         if entry.name == selected and entry.id ~= myId then
-                            if writeJson(files.pin, {id = entry.id}) then notify("Leadership handed to " .. entry.name) end
+                            if fleet.Write(fleet.Files.pin, {id = entry.id}) then notify("Leadership handed to " .. entry.name) end
                             return
                         end
                     end
@@ -17798,49 +18063,35 @@ end)
                 Value = options.follow,
                 Callback = function(value)
                     options.follow = value == true
-                    writeJson(files.options, options)
-                    writeRecord()
+                    fleet.Write(optionsFile, options)
+                    fleet.WriteRecord()
                 end,
             })
             followerTab:Paragraph({Title = "Leadership",
-                Desc = "With two or more accounts online, the account that joined its server first is the Leader (or the one handed over to). The Leader tab appears there."})
+                Desc = "With two or more accounts online, the account that started first is the Leader (or the one handed over to). The Leader tab appears there."})
 
             local function cleanup()
                 if stopped then return end
                 stopped = true
-                -- A reload restarts the hub at once; keep the record alive so the role holds.
-                if not applying then
-                    local record = readJson(files.account) or {}
-                    record.stopped, record.lastSeen = true, 0
-                    writeJson(files.account, record)
-                end
+                -- Marked stopped, but the role is held for 30 s in case the hub is only reloading.
+                if not applying then fleet.WriteRecord(true) end
             end
             table.insert(runtime.Restore, cleanup)
 
-            refreshIds()
-            writeRecord()
+            fleet.WriteRecord()
             task.spawn(function()
-                local lastRecord, lastRoster, lastSync = 0, 0, 0
+                local lastTeleportCheck, reported = 0, nil
                 while runtime.Active and not stopped and actualGlobals._BGSI_TestHub == runtime do
-                    local now = os.clock()
-                    if now - lastRecord >= 3 then lastRecord = now pcall(writeRecord) end
-                    if now - lastListAt >= 15 then lastListAt = now pcall(refreshIds) end
-                    if now - lastRoster >= 2 then
-                        lastRoster = now
-                        local good, changed = pcall(refreshRoster)
-                        pcall(buildLeaderTab)
-                        if good and changed then pcall(updateStatus) end
+                    local good, changed = pcall(fleet.Step)
+                    if not good and changed ~= reported then reported = changed; warn("[Qtrzip Fleet] " .. tostring(changed)) end
+                    local hadTab = leaderTab
+                    pcall(buildLeaderTab)
+                    if good and changed and hadTab then pcall(updateStatus) end
+                    if fleet.Role == "alt" and os.clock() - lastTeleportCheck >= 2 then
+                        lastTeleportCheck = os.clock()
+                        pcall(pullTeleport)
                     end
-                    if now - lastSync >= 1 then
-                        lastSync = now
-                        if role == "master" and options.autoPush then
-                            pcall(push, lastPushed == nil)
-                        elseif role == "alt" then
-                            pcall(pull)
-                            pcall(pullTeleport)
-                        end
-                    end
-                    task.wait(0.25)
+                    task.wait(1)
                 end
                 cleanup()
             end)
