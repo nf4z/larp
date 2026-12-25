@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 97 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 98 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 97 then
+if prior and prior.Starting and prior.Revision == 98 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 97, ScriptVersion = "v186", State = private}
+local runtime = {Starting = true, Revision = 98, ScriptVersion = "v187", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -6109,9 +6109,9 @@ function buildWebhookUserInfoField()
 			"\240\159\170\153 Coins: **" .. formatWebhookNumber(stats.Coins) .. "**",
 			"<:gem:1363755998401269854> Gems: **" .. formatWebhookNumber(stats.Gems) .. "**",
 			"<:egg:1377264232915013673> Total Eggs: **" .. formatWebhookNumber(totals.EggsHatched) .. "**",
-			"\240\159\141\128 Luck: **" .. tostring(stats.LuckDisplay) .. "**",
-			"\226\157\147 Secret luck: **" .. tostring(stats.SecretLuckDisplay) .. "**",
-			"\226\153\190 Infinity luck: **" .. tostring(stats.InfinityLuckDisplay) .. "**",
+			"<:luck:1462133363182796810> Luck: **" .. tostring(stats.LuckDisplay) .. "**",
+			"<:Secret:1455654745082695962> Secret luck: **" .. tostring(stats.SecretLuckDisplay) .. "**",
+			"<:infinity:1462133301916602441> Infinity luck: **" .. tostring(stats.InfinityLuckDisplay) .. "**",
 		}, "\n"),
 		inline = false,
 	}
@@ -6617,7 +6617,7 @@ function buildSimulatedHatchPayload(pet, info, options)
 		"<:egg:1377264232915013673> Egg: **" .. sourceName .. "**",
 	}
 	if sourceIsEgg then
-		table.insert(petLines, "<:four_leaf_clover:1462133363182796810> Chance: **"
+		table.insert(petLines, "<:luck:1462133363182796810> Chance: **"
 			.. (finalOneIn > 0 and ("1 in " .. runShrineDonation(math.floor(finalOneIn + 0.5))) or "N/A") .. "**")
 	end
 	local simulatedEnchantNames
@@ -6710,16 +6710,16 @@ return function(envelope,options,config,rarity,profile)
     for _,field in ipairs(embed.fields or {}) do
         if field.name=="Pet Info" then
             local lines={}
-            if config.showRarity~=false then table.insert(lines,"Rarity: **"..tostring(rarity or "Unknown").."**") end
+            if config.showRarity~=false then table.insert(lines,"<a:club_doggy:768242425197363221> Rarity: **"..tostring(rarity or "Unknown").."**") end
             for line in (field.value.."\n"):gmatch("(.-)\n") do
                 local stat=line:match(": %*%*") and not line:find(" Egg:",1,true) and not line:find(" Chance:",1,true)
                     and not line:find("Enchants:",1,true) and not line:find("Exist:",1,true)
-                if config.showPetStats==true or not stat then table.insert(lines,line) end
                 if line:find(" Egg:",1,true) and config.showEggTotal~=false then
                     local egg=line:match("Egg: %*%*(.-)%*%*")
                     local total=type(profile)=="table" and type(profile.EggsOpened)=="table" and tonumber(profile.EggsOpened[egg])
-                    table.insert(lines,"Eggs opened from this egg: **"..(total and number(total) or "Unavailable").."**")
+                    if total then line=line.." ( **"..number(total).."** )" end
                 end
+                if config.showPetStats==true or not stat then table.insert(lines,line) end
                 if line:find("Exist:",1,true) and config.showPetHatchCount~=false then
                     local count=tonumber(options.hatchedCount)
                     table.insert(lines,count and ("You've hatched this pet "..number(count)..(count==1 and " time" or " times!"))

@@ -47,8 +47,8 @@ end
 local profile={EggsOpened={['Example Egg']=1234567,['Other Egg']=9000000}}
 local result=customize(envelope(),{hatchedCount=1},{},'Secret',profile).embeds[1]
 local text=result.fields[1].value
-assert(text:sub(1,#'Rarity: **Secret**')=='Rarity: **Secret**')
-assert(text:find('Eggs opened from this egg: **1,234,567**',1,true))
+assert(text:sub(1,#'<a:club_doggy:768242425197363221> Rarity: **Secret**')=='<a:club_doggy:768242425197363221> Rarity: **Secret**')
+assert(text:find('<:egg:1> Egg: **Example Egg** ( **1,234,567** )',1,true))
 assert(text:find("Exist: **9**\nYou've hatched this pet 1 time",1,true))
 assert(not text:find('Bubbles:',1,true) and not text:find('Coins:',1,true))
 assert(text:find('Chance:',1,true) and text:find('Enchants:',1,true))
@@ -58,9 +58,9 @@ assert(all.color==43775 and all.fields[1].value:find("You've hatched this pet 25
 assert(all.fields[1].value:find('Bubbles:',1,true) and all.fields[2].value:find('Coins:',1,true))
 local hidden=customize(envelope(),{},{showRarity=false,showEggTotal=false,showPetHatchCount=false,embedColor='INVALID'},'Infinity',nil).embeds[1]
 assert(hidden.color==123 and not hidden.fields[1].value:find('Rarity:',1,true))
-assert(not hidden.fields[1].value:find('Eggs opened',1,true) and not hidden.fields[1].value:find('hatched this pet',1,true))
+assert(not hidden.fields[1].value:find('Egg** (',1,true) and not hidden.fields[1].value:find('hatched this pet',1,true))
 local preview=customize(envelope(),{simulated=true},{},'Celestial',{}).embeds[1].fields[1].value
-assert(preview:find('Unavailable',1,true) and preview:find('Preview only (not counted)',1,true))
+assert(preview:find('Egg: **Example Egg**\n',1,true) and preview:find('Preview only (not counted)',1,true))
 '''
 built=(ROOT/'bgsiscript').read_text(encoding='utf-8')
 listener=built[built.index('local hatchHistory=(function()'):built.index('runtime.HasPendingWebhooks=function()')]

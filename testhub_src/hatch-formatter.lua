@@ -165,9 +165,9 @@ function buildWebhookUserInfoField()
 			"\240\159\170\153 Coins: **" .. formatWebhookNumber(stats.Coins) .. "**",
 			"<:gem:1363755998401269854> Gems: **" .. formatWebhookNumber(stats.Gems) .. "**",
 			"<:egg:1377264232915013673> Total Eggs: **" .. formatWebhookNumber(totals.EggsHatched) .. "**",
-			"\240\159\141\128 Luck: **" .. tostring(stats.LuckDisplay) .. "**",
-			"\226\157\147 Secret luck: **" .. tostring(stats.SecretLuckDisplay) .. "**",
-			"\226\153\190 Infinity luck: **" .. tostring(stats.InfinityLuckDisplay) .. "**",
+			"<:luck:1462133363182796810> Luck: **" .. tostring(stats.LuckDisplay) .. "**",
+			"<:Secret:1455654745082695962> Secret luck: **" .. tostring(stats.SecretLuckDisplay) .. "**",
+			"<:infinity:1462133301916602441> Infinity luck: **" .. tostring(stats.InfinityLuckDisplay) .. "**",
 		}, "\n"),
 		inline = false,
 	}
@@ -673,7 +673,7 @@ function buildSimulatedHatchPayload(pet, info, options)
 		"<:egg:1377264232915013673> Egg: **" .. sourceName .. "**",
 	}
 	if sourceIsEgg then
-		table.insert(petLines, "<:four_leaf_clover:1462133363182796810> Chance: **"
+		table.insert(petLines, "<:luck:1462133363182796810> Chance: **"
 			.. (finalOneIn > 0 and ("1 in " .. runShrineDonation(math.floor(finalOneIn + 0.5))) or "N/A") .. "**")
 	end
 	local simulatedEnchantNames

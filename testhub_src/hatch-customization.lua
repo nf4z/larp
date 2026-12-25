@@ -8,16 +8,16 @@ return function(envelope,options,config,rarity,profile)
     for _,field in ipairs(embed.fields or {}) do
         if field.name=="Pet Info" then
             local lines={}
-            if config.showRarity~=false then table.insert(lines,"Rarity: **"..tostring(rarity or "Unknown").."**") end
+            if config.showRarity~=false then table.insert(lines,"<a:club_doggy:768242425197363221> Rarity: **"..tostring(rarity or "Unknown").."**") end
             for line in (field.value.."\n"):gmatch("(.-)\n") do
                 local stat=line:match(": %*%*") and not line:find(" Egg:",1,true) and not line:find(" Chance:",1,true)
                     and not line:find("Enchants:",1,true) and not line:find("Exist:",1,true)
-                if config.showPetStats==true or not stat then table.insert(lines,line) end
                 if line:find(" Egg:",1,true) and config.showEggTotal~=false then
                     local egg=line:match("Egg: %*%*(.-)%*%*")
                     local total=type(profile)=="table" and type(profile.EggsOpened)=="table" and tonumber(profile.EggsOpened[egg])
-                    table.insert(lines,"Eggs opened from this egg: **"..(total and number(total) or "Unavailable").."**")
+                    if total then line=line.." ( **"..number(total).."** )" end
                 end
+                if config.showPetStats==true or not stat then table.insert(lines,line) end
                 if line:find("Exist:",1,true) and config.showPetHatchCount~=false then
                     local count=tonumber(options.hatchedCount)
                     table.insert(lines,count and ("You've hatched this pet "..number(count)..(count==1 and " time" or " times!"))

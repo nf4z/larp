@@ -5,7 +5,7 @@ ROOT=Path(__file__).resolve().parents[1]
 formatter=(ROOT/'testhub_src/hatch-formatter.lua').read_text(encoding='utf-8')
 upstream=json.loads((ROOT/'testhub_src/hatch-upstream.json').read_text(encoding='utf-8'))
 for entry in upstream['functions']:assert hashlib.sha256(entry['source'].encode()).hexdigest()==entry['sha256']
-original=next(e['source'] for e in upstream['functions'] if e['name']=='buildSimulatedHatchPayload')
+original=next(e['source'] for e in upstream['functions'] if e['name']=='buildSimulatedHatchPayload').replace('<:four_leaf_clover:','<:luck:')
 reference=formatter[:formatter.index('function buildSimulatedHatchPayload(')]+original+'\n'+formatter[formatter.index('return {Build=buildSimulatedHatchPayload'):]
 reference=reference.replace('local getWebhookSuperLegendaryEnchantText =','local Config=ctx.Config\nlocal getWebhookSuperLegendaryEnchantText =',1)
 script=(ROOT/'bgsiscript').read_text(encoding='utf-8')
@@ -91,8 +91,8 @@ end)()
 profile.Get=function() return {EggsOpened={['Example Egg']=12500},Coins=1234,Gems=4321} end
 local payload,embed=bridgeModule.Build({Name='Example Pet'},{info=info,userId='123456789012345678',hatchedCount=25})
 assert(payload.flags==32768 and embed.fields[1].name=='Pet Info')
-assert(embed.fields[1].value:find('Rarity: **Secret**',1,true)==1)
-assert(embed.fields[1].value:find('Eggs opened from this egg: **12,500**',1,true))
+assert(embed.fields[1].value:find('<a:club_doggy:768242425197363221> Rarity: **Secret**',1,true)==1)
+assert(embed.fields[1].value:find('Egg: **Example Egg** ( **12,500** )',1,true))
 assert(embed.fields[1].value:find("Exist: **123**\nYou've hatched this pet 25 times!",1,true))
 assert(not embed.fields[1].value:find('Bubbles:',1,true))
 local cardText=''
