@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 94 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 95 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 94 then
+if prior and prior.Starting and prior.Revision == 95 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 94, ScriptVersion = "v183", State = private}
+local runtime = {Starting = true, Revision = 95, ScriptVersion = "v184", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -770,6 +770,12 @@ local function applyBgsiSettings()
     set("christmas", "rain", bool(christmas.CHRISTMAS_PRESENT_RAIN))
     set("christmas", "chest", bool(christmas.CLAIM_PEPPERMINT_CHEST))
     set("christmas", "upgrades", bool(christmas.AUTO_CHRISTMAS_UPGRADES))
+    set("christmas", "eggPotions", bool(christmas.AUTO_COAL_GIFTBAG))
+    set("christmas", "bellRefill", bool(christmas.REFILL_HOLIDAY_BELLS))
+    set("christmas", "bellFarm", bool(christmas.FARM_HOLIDAY_BELLS))
+    set("christmas", "wreath", bool(christmas.WREATH_WHEEL))
+    set("christmas", "holidayTrack", bool(christmas.CLAIM_HOLIDAY_TRACK))
+    set("eggs", "rotateSwitch", bool(christmas.SWITCH_NAUGHTY_NICE))
     set("christmas", "gifts", bool(christmas.GRIND_HOUSES))
     set("shrine", "autoIce", bool(christmas.ICE_SHRINE))
     set("shrine", "iceEgg", str(christmas.ICE_SHRINE_SELECTED_EGG))
@@ -795,6 +801,8 @@ local function applyBgsiSettings()
     set("xmasGiftShop", "items", list(christmas.CHRISTMAS_GIFTSHOP_ITEMS))
     set("xmasCandyShop", "autoBuy", bool(christmas.BUY_CANDYCANE_SHOP))
     set("xmasCandyShop", "items", list(christmas.CANDYCANE_SHOP_ITEMS))
+    set("holidayShop", "autoBuy", bool(christmas.BUY_HOLIDAY_BELL_SHOP))
+    set("holidayShop", "items", list(christmas.HOLIDAY_BELL_SHOP_ITEMS))
     set("darkMarketShop", "autoBuy", bool(misc.BUY_DARK_MARKET_SHOP))
     set("darkMarketShop", "items", list(misc.DARK_MARKET_ITEMS))
 
@@ -2682,6 +2690,11 @@ local EggScanner = (function()
         ["Common Egg"] = Vector3.new(-57.2, 1.25, 21.8),
     }
     local ANCHOR_RADIUS = 60
+    -- Where to stand until these eggs load (the Christmas Wonderland podium).
+    local eggHints = {
+        ["Nice Egg"] = Vector3.new(-1822, 19, -4990),
+        ["Naughty Egg"] = Vector3.new(-1822, 19, -4990),
+    }
     local UNDER_MAP_Y = -40
     -- Instances a caller found useless (stood there, no hatch progress): skipped for a while.
     local rejected = setmetatable({}, {__mode = "k"})
@@ -2817,6 +2830,7 @@ local EggScanner = (function()
     end
 
     function scanner.Teleport(name)
+        if private.LiveEgg then name = private.LiveEgg(name) end
         if scanner.IsHatchable(name) == false then return false end
         -- Reuse the last found location while its model still exists: a full rescan of
         -- Rendered on every hatch-loop pass is very slow on a CPU-limited (ZeroFarm) tab.
@@ -2830,7 +2844,7 @@ local EggScanner = (function()
         if not root then return false end
         if not location then
             -- Not streamed in yet: go to the known spot so the chunker loads the real egg.
-            local anchor = eggAnchors[name]
+            local anchor = eggAnchors[name] or eggHints[name]
             if anchor and (root.Position - anchor).Magnitude > 30 then
                 root.CFrame = CFrame.new(anchor + Vector3.new(0, 5, 0))
             end
@@ -2870,6 +2884,7 @@ local EggScanner = (function()
         local best = scanner.Scan(force)
         local names = {}
         for name in pairs(best) do table.insert(names, name) end
+        if private.Wonderland then private.Wonderland.WithPair(names) end
         table.sort(names)
         return names
     end
@@ -2917,6 +2932,8 @@ do
     -- 0.5 s for the server to move the cooldown so the caller's loop can't double-fire.
     function private.PacedHatch(egg, amount)
         if type(egg) ~= "string" or egg == "" or not load() then return false end
+        if private.LiveEgg then egg = private.LiveEgg(egg) end
+        private.LastHatchEgg, private.LastHatchAt = egg, os.clock()
         local wait = nextOpen() - 0.25 - serverNow()
         if wait > 0 then
             task.wait(math.min(wait, 3))
@@ -2931,6 +2948,311 @@ do
         while os.clock() - sentAt < 0.5 and nextOpen() == before do task.wait() end
         return ok
     end
+end
+
+-- // Christmas Wonderland (update 88) \\ --
+-- Shared with larp (shared_src/wonderland.lua). The Christmas tab fills in Say and Away.
+do
+    local storage = game:GetService("ReplicatedStorage")
+    local modules = {}
+    local function load(key, get)
+        if modules[key] == nil then
+            local ok, value = pcall(function() return require(get()) end)
+            if not ok then return nil end
+            modules[key] = value
+        end
+        return modules[key]
+    end
+    local function profile() return load("Profile", function() return storage.Client.Framework.Services.LocalData end) end
+    local function items() return load("Items", function() return storage.Shared.Utils.Stats.ItemUtil end) end
+    local function remote() return storage.Shared.Framework.Network.Remote end
+    local function root()
+        local character = Players.LocalPlayer.Character
+        return character and character:FindFirstChild("HumanoidRootPart"), character
+    end
+    local context = {
+        Workspace = workspace,
+        Data = function() return profile():Get() end,
+        Owned = function(data, item) return items():GetOwnedAmount(data, item) end,
+        Now = function()
+            local time = load("Time", function() return storage.Shared.Framework.Utilities.Math.Time end)
+            local ok, value = pcall(function() return time.now() end)
+            return ok and tonumber(value) or os.time()
+        end,
+        Fire = function(...) remote().RemoteEvent:FireServer(...) end,
+        Invoke = function(...) return remote().RemoteFunction:InvokeServer(...) end,
+        Collect = function(id) storage.Remotes.Pickups.CollectPickup:FireServer(id) end,
+        EventRewards = function() return load("EventRewards", function() return storage.Shared.Data.EventRewards end) end,
+        Active = function() return runtime.Active ~= false end,
+        Position = function() local part = root(); return part and part.Position end,
+        Hold = function(position)
+            local part, character = root()
+            if not part then return false end
+            character:PivotTo(CFrame.new(position))
+            part.AssemblyLinearVelocity = Vector3.zero
+            return true
+        end,
+        Found = function(name) return EggScanner.Get(name) ~= nil end,
+        Switch = function()
+            local hub = getgenv().HubSettings
+            return not (type(hub) == "table" and type(hub.eggs) == "table" and hub.eggs.rotateSwitch == false)
+        end,
+        Switched = function(name)
+            getgenv().ActivityStatus.current = "Egg rotated: now " .. name
+            getgenv().ActivityStatus.trigger = true
+        end,
+        -- Holiday Bells for one full hatch; nil when the egg costs something else.
+        HatchCost = function(egg)
+            local stats = load("Stats", function() return storage.Shared.Utils.Stats.StatsUtil end)
+            local cost = stats:GetEggCost(Players.LocalPlayer, profile():Get(), egg)
+            if type(cost) ~= "table" or cost.Currency ~= "HolidayBells" then return nil end
+            return (tonumber(cost.Amount) or 0) * (private.HatchMax and private.HatchMax() or 12)
+        end,
+        Say = function() end,
+        Away = function() return false end,
+    }
+    private.WonderlandContext = context
+    private.Wonderland = (function()
+-- Christmas Wonderland (game update 88), shared by both hubs: the rotating Naughty / Nice egg,
+-- Coal and Giftbag, Holiday Bell farming, the Wreath Wheel and the Holiday Track.
+return function(ctx)
+    local W={}
+    local PAIR={["Nice Egg"]="Naughty Egg",["Naughty Egg"]="Nice Egg"}
+    local POTION={["Naughty Egg"]="Coal",["Nice Egg"]="Giftbag"}
+    local BELLS="HolidayBells"
+    local TRACK="holiday-26"
+    -- Pickup zones, and the box around the island (Workspace.ChristmasWonderland.CurrencyBounds).
+    local SPOTS={Vector3.new(-1795.9,22,-4988.4),Vector3.new(-1843.5,22,-4946),Vector3.new(-1890.3,22,-4988.4),Vector3.new(-1843.5,22,-5038.7)}
+    local CENTER,HALF=Vector3.new(-1821.1,382,-5031),Vector3.new(230,512,290)
+    W.Podium=Vector3.new(-1822,24,-4990)
+    W.HolidayChestSpot=Vector3.new(-1916.1,24,-4934.4)
+
+    local function data() local ok,value=pcall(ctx.Data);return ok and type(value)=="table" and value or nil end
+    local function owned(item)
+        local current=data()
+        local ok,amount=pcall(ctx.Owned,current,item)
+        return ok and tonumber(amount) or 0
+    end
+    local function bells()
+        local current=data()
+        return current and tonumber(current[BELLS]) or owned({Type="Currency",Currency=BELLS})
+    end
+    local function waitFor(check,seconds)
+        local deadline=os.clock()+seconds
+        repeat task.wait(0.1);if check() then return true end until os.clock()>=deadline
+        return false
+    end
+    local function short(value)
+        for _,unit in ipairs({{1e12,"T"},{1e9,"B"},{1e6,"M"},{1e3,"K"}}) do
+            if value>=unit[1] then return (string.format("%.1f",value/unit[1]):gsub("%.0$",""))..unit[2] end
+        end
+        return tostring(math.floor(value))
+    end
+    W.Bells=bells
+
+    -- // Rotating egg: Naughty and Nice share one podium and swap every 2 hours. The sign above
+    -- it names the live one; without the sign, whichever of the two is standing there wins.
+    local live,liveAt=nil,-math.huge
+    local function signEgg()
+        local rendered=ctx.Workspace:FindFirstChild("Rendered")
+        local sign=rendered and rendered:FindFirstChild("EggRotationSign")
+        local gui=sign and sign:FindFirstChild("SurfaceGui",true)
+        local label=gui and gui:FindFirstChild("Current",true)
+        local text=label and tostring(label.Text):lower() or ""
+        if text:find("naughty",1,true) then return "Naughty Egg" end
+        if text:find("nice",1,true) then return "Nice Egg" end
+    end
+    function W.IsPair(name) return PAIR[name]~=nil end
+    function W.LiveEgg(name)
+        if not PAIR[name] or ctx.Switch()==false then return name end
+        if os.clock()-liveAt>=1 then
+            liveAt=os.clock()
+            local ok,found=pcall(signEgg)
+            found=ok and found or nil
+            if not found and ctx.Found then
+                local okA,nice=pcall(ctx.Found,"Nice Egg")
+                local okB,naughty=pcall(ctx.Found,"Naughty Egg")
+                nice,naughty=okA and nice==true,okB and naughty==true
+                if nice~=naughty then found=nice and "Nice Egg" or "Naughty Egg" end
+                liveAt+=4
+            end
+            if found and live and found~=live and ctx.Switched then pcall(ctx.Switched,found) end
+            live=found or live
+        end
+        return live or name
+    end
+    -- Adds the egg that is off rotation to an egg list, so it can still be picked.
+    function W.WithPair(names)
+        for name,other in pairs(PAIR) do
+            if table.find(names,name) and not table.find(names,other) then table.insert(names,other);break end
+        end
+        return names
+    end
+
+    -- // Coal only works on the Naughty Egg and Giftbag only on the Nice Egg.
+    local potionAt=0
+    function W.Potion(egg)
+        local name=POTION[egg]
+        if not name or os.clock()<potionAt then return end
+        local current=data()
+        if not current then return end
+        local state=type(current.ActivePotions)=="table" and current.ActivePotions[name]
+        local active=type(state)=="table" and state.Active
+        local expiry=type(active)=="table" and active.Expiry
+        if type(expiry)=="table" and (tonumber(expiry.Duration) or 0)-ctx.Now()>15 then return end
+        potionAt=os.clock()+10
+        for level=4,1,-1 do
+            if owned({Type="Potion",Name=name,Level=level})>0 then
+                ctx.Fire("UsePotion",name,level,1)
+                ctx.Say("Used "..name.." "..level.." for the "..egg..".")
+                return name,level
+            end
+        end
+    end
+
+    -- // Wreath Wheel: a free spin every 30 minutes, plus any Wreath Spin Tokens. Never Robux.
+    local wheelAt=0
+    local function tokens() return owned({Type="Powerup",Name="Wreath Spin Token"}) end
+    function W.Wheel()
+        if os.clock()<wheelAt then return end
+        wheelAt=os.clock()+5
+        local current=data()
+        local nextFree=current and tonumber(current.WreathNextWheelSpin)
+        if not nextFree then return end
+        if nextFree<=ctx.Now() then
+            local before=tokens()
+            ctx.Fire("ClaimWreathFreeWheelSpin")
+            waitFor(function() return tokens()>before end,3)
+        end
+        if tokens()<=0 then return end
+        local ok,result=pcall(ctx.Invoke,"WreathWheelSpin")
+        if ok and result then ctx.Say("Spun the Wreath Wheel ("..tokens().." tokens left).")
+        else wheelAt=os.clock()+30 end
+    end
+
+    -- // Holiday Track: each level costs Holiday Bells. Keeps a few Bells back for hatching.
+    local trackAt,TRACK_RESERVE=0,5e6
+    local function progress()
+        local current=data()
+        local state=current and type(current.EventRewards)=="table" and current.EventRewards[TRACK]
+        return type(state)=="table" and tonumber(state.Progress) or 0
+    end
+    function W.Track()
+        if os.clock()<trackAt then return end
+        trackAt=os.clock()+5
+        local rewards=ctx.EventRewards and ctx.EventRewards()
+        local track=type(rewards)=="table" and type(rewards.Tracks)=="table" and rewards.Tracks[TRACK]
+        local levels=track and track.Rewards and track.Rewards.Levels
+        if not levels then trackAt=os.clock()+60;return end
+        for _=1,25 do
+            local at=progress()
+            local level=levels[at+1]
+            local cost=level and level.Cost and tonumber(level.Cost.Amount)
+            if not ctx.Active() or not cost or bells()<cost+TRACK_RESERVE then return end
+            ctx.Fire("ClaimEventReward",TRACK,at+1)
+            if not waitFor(function() return progress()>at end,4) then trackAt=os.clock()+60;return end
+            ctx.Say("Claimed Holiday Track level "..(at+1)..".")
+        end
+    end
+
+    -- // Holiday Bell farming
+    local function inside(position)
+        local offset=position-CENTER
+        return math.abs(offset.X)<=HALF.X and math.abs(offset.Y)<=HALF.Y and math.abs(offset.Z)<=HALF.Z
+    end
+    function W.Enter()
+        local position=ctx.Position()
+        if position and inside(position) then return true end
+        ctx.Fire("Teleport","Workspace.ChristmasWonderland.Return.Spawn")
+        if not waitFor(function() local at=ctx.Position();return at~=nil and inside(at) end,2) then ctx.Hold(SPOTS[1]) end
+        local at=ctx.Position()
+        return at~=nil and inside(at)
+    end
+    local function collect()
+        local rendered=ctx.Workspace:FindFirstChild("Rendered")
+        local folder=rendered and rendered:FindFirstChild("Pickups")
+        local count=0
+        for _,pickup in ipairs(folder and folder:GetChildren() or {}) do
+            if not ctx.Active() or count>=25 then break end
+            local ok,pivot=pcall(function() return pickup:GetPivot().Position end)
+            if ok and inside(pivot) then
+                ctx.Hold(pivot+Vector3.new(0,3,0))
+                task.wait()
+                ctx.Collect(pickup.Name)
+                pcall(function() pickup:Destroy() end)
+                count+=1
+                task.wait(0.03)
+            end
+        end
+        return count
+    end
+    -- A team named "Holiday Bells" (or an empty one renamed to it) with the best Bell pets.
+    local function bellTeam()
+        local current=data()
+        local pick
+        for index,team in ipairs(current and type(current.Teams)=="table" and current.Teams or {}) do
+            if type(team)=="table" then
+                if tostring(team.Name)=="Holiday Bells" then pick=index;break end
+                if not pick and (type(team.Pets)~="table" or #team.Pets==0) then pick=index end
+            end
+        end
+        local previous=current and current.TeamEquipped
+        if not pick or not previous then return nil end
+        if previous~=pick then
+            ctx.Fire("EquipTeam",pick)
+            if not waitFor(function() local fresh=data();return fresh~=nil and fresh.TeamEquipped==pick end,3) then return nil end
+        end
+        if tostring(current.Teams[pick].Name)~="Holiday Bells" then ctx.Fire("RenameTeam","Holiday Bells");task.wait(0.5) end
+        ctx.Fire("EquipBestPets",BELLS)
+        task.wait(0.5)
+        return previous~=pick and previous or nil
+    end
+    local farmAt=0
+    -- One pass of at most `seconds`; the caller repeats it, so other jobs get a turn in between.
+    function W.Farm(done,seconds)
+        if os.clock()<farmAt then return false end
+        local got=0
+        local went=ctx.Away(function()
+            local previous=bellTeam()
+            local ok,reason=pcall(function()
+                if not W.Enter() then return end
+                task.wait(1)
+                local start,last,spot=os.clock(),os.clock(),0
+                while ctx.Active() and not done() and os.clock()-start<(seconds or 120) do
+                    local count=collect()
+                    got+=count
+                    if count>0 then last=os.clock();ctx.Say("Farming Holiday Bells ("..short(bells())..").");task.wait(0.2)
+                    else
+                        if os.clock()-last>45 then break end
+                        spot=spot%#SPOTS+1
+                        ctx.Hold(SPOTS[spot])
+                        task.wait(1)
+                    end
+                end
+            end)
+            if previous then ctx.Fire("EquipTeam",previous);task.wait(0.5) end
+            if not ok then error(reason,0) end
+        end)
+        if went and got==0 and not done() then
+            farmAt=os.clock()+300
+            ctx.Say("No Holiday Bells to pick up; trying again in 5 minutes.")
+        end
+        return went
+    end
+    -- When the egg costs Holiday Bells and there aren't enough for one full hatch, farms until
+    -- there are enough for 25.
+    local refilling=false
+    function W.Refill(egg,enabled)
+        local ok,price=pcall(ctx.HatchCost,egg)
+        price=ok and tonumber(price) or nil
+        if not price or price<=0 then refilling=false;return end
+        if bells()<price then refilling=true elseif bells()>=price*25 then refilling=false end
+        if refilling then W.Farm(function() return not enabled() or bells()>=price*25 end) end
+    end
+    return W
+end
+    end)()(context)
+    private.LiveEgg = private.Wonderland.LiveEgg
 end
 
 -- // Startup diagnostics \\ --
@@ -6345,7 +6667,7 @@ local function build(pet,options)
     local envelope=LarpliteFormatter.Build(canonical,info,options)
     local profile
     pcall(function() if profileStore and profileStore:IsReady() then profile=profileStore:Get() end end)
-    customizeHatch(envelope,options,settings.webhook,rarity,profile)
+    customizeHatch(envelope,options,settings.webhook,rarity=="Infinity" and type(info)=="table" and info.Festive and "Festfinity" or rarity,profile)
     local userId=getRebirthMachineCost(options.userId)
     if userId then envelope.content="<@"..userId..">";envelope.allowed_mentions={users={userId},parse={}} end
     return LarpliteFormatter.Render(envelope),envelope.embeds[1]
@@ -8759,6 +9081,17 @@ task.spawn(function()
     warn("[Eggs] " .. tostring(selectedEgg) .. " not found after 60 s; it may be outside render range")
 end)
 
+EggsTab:Toggle({
+    Title = "Auto Switch Naughty / Nice",
+    Desc = "Both eggs share one spot and swap every 2 hours. With either one picked, hatches whichever is live.",
+    Value = eggSettings.rotateSwitch ~= false,
+    Callback = function(v)
+        eggSettings.rotateSwitch = v == true
+        getgenv().HubSettings.eggs = eggSettings
+        saveHubSettings()
+    end,
+})
+
 EggsTab:Button({
     Title = "Re Scan The Egg Dropdown",
     Desc = "Scans game chunks and rendered eggs for current locations",
@@ -8818,33 +9151,35 @@ EggsTab:Toggle({
                         task.wait(0.5)
                     end
                     
+                    local hatchEgg = private.LiveEgg(selectedEgg)
                     local now = tick()
-                    if now - lastCheckTime >= 5 or selectedEgg ~= lastEgg then
+                    if now - lastCheckTime >= 5 or hatchEgg ~= lastEgg then
                         lastCheckTime = now
-                        lastEgg = selectedEgg
-                        local riftKey = eggNameToKey(selectedEgg)
+                        if hatchEgg ~= lastEgg then wasActive = false end
+                        lastEgg = hatchEgg
+                        local riftKey = eggNameToKey(hatchEgg)
                         riftExists = isRiftExists(riftKey)
                         if riftExists then
-                            currentLuck = teleportToBestRift(selectedEgg)
+                            currentLuck = teleportToBestRift(hatchEgg)
                         end
                     end
                     
                     if riftExists then
                         if not wasActive then
-                            getgenv().ActivityStatus.current = "Auto Hatching " .. selectedEgg .. (currentLuck > 0 and " (x" .. currentLuck .. " luck)" or "")
+                            getgenv().ActivityStatus.current = "Auto Hatching " .. hatchEgg .. (currentLuck > 0 and " (x" .. currentLuck .. " luck)" or "")
                             getgenv().ActivityStatus.trigger = true
                             wasActive = true
                         end
-                        getgenv().PacedHatch(selectedEgg, HATCH_AMOUNT)
+                        getgenv().PacedHatch(hatchEgg, HATCH_AMOUNT)
                         task.wait(0.05)
                     else
                         if not wasActive then
-                            getgenv().ActivityStatus.current = "Auto Hatching " .. selectedEgg
+                            getgenv().ActivityStatus.current = "Auto Hatching " .. hatchEgg
                             getgenv().ActivityStatus.trigger = true
                             wasActive = true
                         end
-                        if teleportToEgg(selectedEgg) then
-                            getgenv().PacedHatch(selectedEgg, HATCH_AMOUNT)
+                        if teleportToEgg(hatchEgg) then
+                            getgenv().PacedHatch(hatchEgg, HATCH_AMOUNT)
                         end
                         task.wait(0.05)
                     end
@@ -9203,33 +9538,35 @@ task.spawn(function()
                     task.wait(0.5)
                 end
                 
+                local hatchEgg = private.LiveEgg(selectedEgg)
                 local now = tick()
-                if now - lastCheckTime >= 5 or selectedEgg ~= lastEgg then
+                if now - lastCheckTime >= 5 or hatchEgg ~= lastEgg then
                     lastCheckTime = now
-                    lastEgg = selectedEgg
-                    local riftKey = eggNameToKey(selectedEgg)
+                    if hatchEgg ~= lastEgg then wasActive = false end
+                    lastEgg = hatchEgg
+                    local riftKey = eggNameToKey(hatchEgg)
                     riftExists = isRiftExists(riftKey)
                     if riftExists then
-                        currentLuck = teleportToBestRift(selectedEgg)
+                        currentLuck = teleportToBestRift(hatchEgg)
                     end
                 end
                 
                 if riftExists then
                     if not wasActive then
-                        getgenv().ActivityStatus.current = "Auto Hatching " .. selectedEgg .. (currentLuck > 0 and " (x" .. currentLuck .. " luck)" or "")
+                        getgenv().ActivityStatus.current = "Auto Hatching " .. hatchEgg .. (currentLuck > 0 and " (x" .. currentLuck .. " luck)" or "")
                         getgenv().ActivityStatus.trigger = true
                         wasActive = true
                     end
-                    getgenv().PacedHatch(selectedEgg, HATCH_AMOUNT)
+                    getgenv().PacedHatch(hatchEgg, HATCH_AMOUNT)
                     task.wait(0.05)
                 else
                     if not wasActive then
-                        getgenv().ActivityStatus.current = "Auto Hatching " .. selectedEgg
+                        getgenv().ActivityStatus.current = "Auto Hatching " .. hatchEgg
                         getgenv().ActivityStatus.trigger = true
                         wasActive = true
                     end
-                    if teleportToEgg(selectedEgg) then
-                        getgenv().PacedHatch(selectedEgg, HATCH_AMOUNT)
+                    if teleportToEgg(hatchEgg) then
+                        getgenv().PacedHatch(hatchEgg, HATCH_AMOUNT)
                     end
                     task.wait(0.05)
                 end
@@ -12410,7 +12747,11 @@ local IceShrineInfo
 pcall(function() IceShrineInfo = require(ReplicatedStorage.Shared.Shrines.IceShrine) end)
 local ICE_XP_REQUIRED = IceShrineInfo and tonumber(IceShrineInfo.XPRequired) or 1000000
 local ICE_DURATION = IceShrineInfo and tonumber(IceShrineInfo.Duration) or 43200
-local ICE_EGGS = {"Santa Egg", "Starlight Egg", "Hollygala Egg", "Northern Egg", "4x Luck Northern Egg"}
+-- The game's own list, so new Christmas eggs show up here by themselves.
+local ICE_EGGS = IceShrineInfo and type(IceShrineInfo.EggNames) == "table" and #IceShrineInfo.EggNames > 0
+    and table.clone(IceShrineInfo.EggNames)
+    or {"Santa Egg", "Starlight Egg", "Hollygala Egg", "Northern Egg", "Nice Egg", "Naughty Egg", "Glacial Egg",
+        "4x Luck Glacial Egg", "4x Luck Northern Egg", "Super Xmas Egg"}
 local iceEnabled = false
 local iceThread = nil
 local iceSelectedEgg = shrineSettings.iceEgg or "Northern Egg"
@@ -12484,7 +12825,9 @@ end
 ShrineTab:Dropdown({
     Title = "Donate Potion",
     Desc = "Potion donated to fill the Ice Shrine. Only what you own is donated.",
-    Values = {"Lucky 6", "Speed 6", "Coins 6", "Mythic 6", "Tickets 6", "Lucky 7", "Speed 7", "Coins 7", "Mythic 7", "Tickets 7"},
+    Values = {"Lucky 6", "Speed 6", "Coins 6", "Mythic 6", "Tickets 6", "Lucky 7", "Speed 7", "Coins 7", "Mythic 7", "Tickets 7",
+        "Infinity Elixir 1", "Secret Elixir 1", "Egg Elixir 1", "Ultra Infinity Elixir 1",
+        "Coal 1", "Coal 2", "Coal 3", "Coal 4", "Giftbag 1", "Giftbag 2", "Giftbag 3", "Giftbag 4"},
     Value = iceSelectedPotion,
     Callback = function(v) iceSelectedPotion = v; saveIce("icePotion", v) end,
 })
@@ -15785,8 +16128,18 @@ end
             -- Icons are the game's own: Christmas milestone, Gifts currency, Christmas Luck upgrade.
             toggle("Auto House Gifts","Visits every cabin and gives gifts the moment each one is ready.","gifts","rbxassetid://135230153857529")
             toggle("Auto Collect Present Rain","Grabs every falling giftbox during present rain.","rain","rbxassetid://127782367173766")
-            toggle("Auto Christmas Chest","Opens the Peppermint Chest whenever its cooldown is up.","chest","rbxassetid://135230153857529")
+            toggle("Auto Christmas Chests","Opens the Peppermint Chest and the Holiday Chest whenever they're ready.","chest","rbxassetid://135230153857529")
             toggle("Auto Christmas Upgrades","Buys Luck, Secret Luck and Infinity Luck upgrades with Gifts.","upgrades","rbxassetid://91505452244019")
+            tab:Section({Title="Christmas Wonderland"})
+            toggle("Auto Coal / Giftbag","Keeps Coal running on the Naughty Egg and Giftbag on the Nice Egg while you hatch them.","eggPotions","rbxassetid://115084184606522")
+            toggle("Auto Refill Holiday Bells","When your egg costs more Bells than you have, farms them with a Holiday Bells team, then goes back to hatching.","bellRefill","rbxassetid://92985602821379")
+            toggle("Farm Holiday Bells Nonstop","Stays in the Wonderland collecting Bells. Hatching pauses while this is on.","bellFarm","rbxassetid://92985602821379")
+            toggle("Auto Wreath Wheel","Claims the free spin every 30 minutes and uses your Wreath Spin Tokens (never Robux).","wreath","rbxassetid://135230153857529")
+            toggle("Auto Holiday Track","Claims Holiday Track levels with Bells, keeping 5M for hatching.","holidayTrack","rbxassetid://80992812812162")
+            tab:Button({Title="Teleport to Christmas Wonderland",Callback=function() task.spawn(private.Wonderland.Enter) end})
+            tab:Button({Title="Redeem Code: christmasday",Desc="10 of each Fragment and 25 Infinity Elixirs, once per account.",Callback=function()
+                task.spawn(pcall,private.WonderlandContext.Invoke,"RedeemCode","christmasday")
+            end})
             -- Advent Calendar automation is omitted until its claim action is verified.
             -- Keep the Christmas Pass controls below active and visible.
             -- Christmas Pass = the game's Challenge Pass (id "xmas"): quests "bubble-challenge-1..3"
@@ -15888,6 +16241,23 @@ end
                 if not good then warn("[@qtrzip] Christmas: "..tostring(reason)) end
                 return true
             end
+            private.WonderlandContext.Say=say
+            private.WonderlandContext.Away=away
+            local function wonderland()
+                local W=private.Wonderland
+                local hub=getgenv().HubSettings
+                local eggs=type(hub.eggs)=="table" and hub.eggs or {}
+                local hatching=eggs.autoHatch==true or eggs.autoSpamE==true
+                local egg=private.LastHatchAt and os.clock()-private.LastHatchAt<15 and private.LastHatchEgg
+                    or W.LiveEgg(eggs.selectedEgg)
+                if config.eggPotions and hatching then W.Potion(egg) end
+                if config.wreath then W.Wheel() end
+                if config.holidayTrack then W.Track() end
+                if config.bellFarm then W.Farm(function() return config.bellFarm~=true end,120)
+                elseif config.bellRefill and hatching and eggs.selectedEgg then
+                    W.Refill(W.LiveEgg(eggs.selectedEgg),function() return config.bellRefill==true end)
+                end
+            end
             local function pads()
                 local christmas=workspace:FindFirstChild("Christmas26")
                 local folder=christmas and christmas:FindFirstChild("GiveGifts")
@@ -15961,22 +16331,21 @@ end
                 end)
                 say("Collected present rain ("..#list.." giftboxes).")
             end
-            local chestRetryAt=0
-            local function chest(data)
-                local name="Peppermint Chest"
+            local chestRetryAt={}
+            local function chest(data,name)
                 if (tonumber(type(data.Cooldowns)=="table" and data.Cooldowns[name]) or 0)>now() then return end
                 -- Same remote the game's World Map "QuickCollect" uses: claims from anywhere.
-                if os.clock()<(chestRetryAt or 0) then return end
+                if os.clock()<(chestRetryAt[name] or 0) then return end
                 for _=1,4 do
                     pcall(event.FireServer,event,"ClaimChest",name,true)
                     task.wait(0.4)
                     local fresh=Profile:Get()
                     if fresh and type(fresh.Cooldowns)=="table" and (tonumber(fresh.Cooldowns[name]) or 0)>now() then
-                        say("Opened the Peppermint Chest.")
+                        say("Opened the "..name..".")
                         return
                     end
                 end
-                chestRetryAt=os.clock()+60
+                chestRetryAt[name]=os.clock()+60
             end
             local upgradeData
             pcall(function() upgradeData=require(storage.Shared.Data.Christmas26Upgrades) end)
@@ -16004,8 +16373,9 @@ end
                         if type(data)~="table" then return end
                         if config.rain then presentRain() end
                         if config.gifts then houseGifts() end
-                        if config.chest then chest(data) end
+                        if config.chest then chest(data,"Peppermint Chest");chest(data,"Holiday Chest") end
                         if config.upgrades then upgrades(data) end
+                        wonderland()
                     end)
                     if not good then warn("[@qtrzip] Christmas: "..tostring(reason)) end
                 end
@@ -16015,7 +16385,7 @@ end
         if not ok then WindUI:ModuleFailed("Christmas: "..tostring(err)) end
     end
 
-    -- Auto-buy for any game shop: The Dark Market (Potions tab) and the two Christmas shops (Christmas tab).
+    -- Auto-buy for any game shop: The Dark Market (Potions tab) and the Christmas shops (Christmas tab).
     do
         local ok,err=pcall(function()
             local storage=game:GetService("ReplicatedStorage")
@@ -16168,6 +16538,7 @@ end
             install({Key=darkKey,Definition=darkDefinition,Tab="Potions",Section="Dark Market (Super Elixirs)",Label="Dark Market",SettingsKey="darkMarketShop",RemoteOnly=true})
             install({Key="xmas26-shop",Definition=Shops["xmas26-shop"],Tab="Christmas",Section="Candycane Shop",Label="Candycane Shop",SettingsKey="xmasCandyShop",Icon="rbxassetid://139741913658969",RemoteOnly=true})
             install({Key="xmasgift-shop",Definition=Shops["xmasgift-shop"],Tab="Christmas",Section="Christmas Giftshop",Label="Christmas Giftshop",SettingsKey="xmasGiftShop",Icon="rbxassetid://127782367173766",RemoteOnly=true})
+            install({Key="holiday-shop",Definition=Shops["holiday-shop"],Tab="Christmas",Section="Holiday Bell Shop",Label="Holiday Bell Shop",SettingsKey="holidayShop",Icon="rbxassetid://92985602821379",RemoteOnly=true})
         end)
         if not ok then WindUI:ModuleFailed("Shops: "..tostring(err)) end
     end
