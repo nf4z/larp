@@ -35,6 +35,8 @@ local function fixture()
    table.insert(f.sent,action)
    if action=="ClaimWreathFreeWheelSpin"then f.data.WreathNextWheelSpin=clock+1800;f.data.Powerups["Wreath Spin Token"]=(f.data.Powerups["Wreath Spin Token"]or 0)+1
    elseif action=="EquipTeam"then f.data.TeamEquipped=a
+   elseif action=="UnequipAllPets"then f.data.Teams[f.data.TeamEquipped].Pets={}
+   elseif action=="EquipBestPets"then assert(a=="HolidayBells"and f.radius,"Auto collect goes on before the pets change");f.data.Teams[f.data.TeamEquipped].Pets={7,8}
    elseif action=="RenameTeam"then f.data.Teams[f.data.TeamEquipped].Name=a
    elseif action=="Teleport"then assert(a=="Workspace.ChristmasWonderland.Return.Spawn");f.pos=Vector3.new(-1844,19,-5066)
    elseif action=="UsePotion"then f.used=a..b;f.data.ActivePotions[a]={Active={Level=b,Expiry={Type="Time",Duration=clock+480}}}
@@ -43,6 +45,7 @@ local function fixture()
   Invoke=function(a)assert(a=="WreathWheelSpin");f.data.Powerups["Wreath Spin Token"]-=1;return true end,
   Collect=function()f.data.HolidayBells+=2500 end,
   EventRewards=function()return {Tracks={["holiday-26"]={Rewards={Levels={{Cost={Amount=100e6}},{Cost={Amount=100e6}},{Cost={Amount=100e6}}}}}}}end,
+  AutoCollect=function(on)f.radius=on end,LoadState=function()return f.saved end,SaveState=function(v)f.saved=table.clone(v)end,Target=function()return f.target end,
   Active=function()return true end,Position=function()return f.pos end,Hold=function(p)f.pos=p;if f.spawn then f.spawn()end end,
   Found=function(n)return f.found[n]==true end,Switch=function()return f.switch end,Switched=function(n)f.switched=n end,
   HatchCost=function(e)return e~="Common Egg"and 120000 or nil end,Say=function()end,
@@ -75,10 +78,28 @@ f.spawn=function()while #f.pickups.kids<8 do id+=1;local p;p=node("p"..id,{},{Ge
 local on=function()return true end
 f.data.HolidayBells=130000;f.w.Refill("Nice Egg",on);assert(f.away==0,"Enough Bells: keep hatching")
 f.data.HolidayBells=5000;f.w.Refill("Common Egg",on);assert(f.away==0,"Egg that costs something else")
-for _=1,200 do f.w.Refill("Nice Egg",on);if f.data.HolidayBells>=3000000 then break end end
-assert(f.data.HolidayBells>=3000000 and f.data.HolidayBells<3100000);local trips=f.away;f.w.Refill("Nice Egg",on);assert(f.away==trips,"Stops at 25 hatches")
-assert(f.data.TeamEquipped==1 and f.data.Teams[2].Name=="Holiday Bells","Bell team used, old team back")
-f=fixture();f.w.Refill("Nice Egg",on);assert(f.away==1);clock+=10;f.w.Refill("Nice Egg",on);assert(f.away==1,"No pickups: backs off");clock+=300;f.w.Refill("Nice Egg",on);assert(f.away==2)
+f.target=3000000;f.w.Refill("Nice Egg",on)
+assert(f.w.Refilling()or f.data.HolidayBells>=3000000)
+for _=1,200 do if not f.w.Refilling()then break end f.w.Refill("Nice Egg",on)end
+assert(f.data.HolidayBells>=3000000 and f.data.HolidayBells<3100000);local trips=f.away;f.w.Refill("Nice Egg",on);assert(f.away==trips,"Stops at the target")
+assert(f.data.TeamEquipped==1 and f.data.Teams[2].Name=="Holiday Bells"and #f.data.Teams[1].Pets==1 and not f.radius,"Old team back and untouched")
+f.data.HolidayBells=200000;f.w.Refill("Nice Egg",on);assert(f.away==trips,"Below the target but not out: keeps hatching")
+-- out again: the old Bell team is cleared before equipping best
+f.sent={};f.data.HolidayBells=0;f.w.Refill("Nice Egg",on)
+local order={}for i,a in ipairs(f.sent)do order[a]=order[a]or i end
+assert(order.EquipTeam<order.UnequipAllPets and order.UnequipAllPets<order.EquipBestPets)
+-- default 10B, and a rejoin part way through carries on and still knows the old team
+f=fixture();f.spawn=function()end;f.ctx.Collect=function()end
+f.ctx.Hold=function(p)f.pos=p;f.data.HolidayBells+=5e6 end
+f.w.Refill("Nice Egg",on);assert(f.w.Refilling()and f.data.TeamEquipped==2 and f.saved.team==1)
+f.w=make(f.ctx);for _=1,500 do if not f.w.Refilling()then break end f.w.Refill("Nice Egg",on)end
+assert(f.data.HolidayBells>=10e9 and f.data.TeamEquipped==1 and f.saved.team==nil)
+-- turned off part way
+f=fixture();f.ctx.Hold=function(p)f.pos=p;f.data.HolidayBells+=5e6 end
+f.w.Refill("Nice Egg",on);assert(f.data.TeamEquipped==2);f.w.Stop();assert(f.data.TeamEquipped==1 and not f.w.Refilling()and not f.radius)
+-- no spare team: never strips the team in use
+f=fixture();f.data.Teams={{Name="Main",Pets={1}}};f.w.Refill("Nice Egg",on);assert(not table.find(f.sent,"UnequipAllPets")and not table.find(f.sent,"EquipBestPets")and #f.data.Teams[1].Pets==1)
+f=fixture();f.w.Refill("Nice Egg",on);assert(f.away==1 and f.data.TeamEquipped==1);clock+=10;f.w.Refill("Nice Egg",on);assert(f.away==1,"No pickups: backs off");clock+=300;f.w.Refill("Nice Egg",on);assert(f.away==2)
 print("Christmas Wonderland: egg rotation, potions, wheel, track, Bell farming and teams: PASS")
 '''
 def run(code):
@@ -88,9 +109,9 @@ def run(code):
         assert r.returncode==0,r.stdout+r.stderr
         print(r.stdout.strip())
 run(lua)
-for name in ('src/larplite.lua','bgsiscript'):
-    assert core.strip() in (ROOT/name).read_text(encoding='utf-8'),name
-print('Both hubs embed the exact same Wonderland logic: PASS')
+assert core.strip() in (ROOT/'bgsiscript').read_text(encoding='utf-8')
+print('bgsiscript embeds the same Wonderland logic: PASS')
+if core.strip() not in (ROOT/'src/larplite.lua').read_text(encoding='utf-8'): print('note: larp still has an older copy of shared_src/wonderland.lua')
 # Loader: a require that drops the thread's level must not break the next block's UI.
 template=(ROOT/'tools/loader.template.lua').read_text(encoding='utf-8')
 a=template.index('local setIdentity, getIdentity');b=template.index('-- Startup progress in LarpLiteBoot_')

@@ -171,68 +171,123 @@ return function(ctx)
         end
         return count
     end
-    -- A team named "Holiday Bells" (or an empty one renamed to it) with the best Bell pets.
+    -- The team to go back to and whether a refill is under way; saved, so a rejoin carries on.
+    local saved
+    local function state()
+        if not saved then
+            local ok,value=pcall(function() return ctx.LoadState and ctx.LoadState() end)
+            saved=ok and type(value)=="table" and value or {}
+        end
+        return saved
+    end
+    local function save() if ctx.SaveState then pcall(ctx.SaveState,state()) end end
+    local function switchTeam(index)
+        local current=data()
+        if current and current.TeamEquipped==index then return true end
+        ctx.Fire("EquipTeam",index)
+        return waitFor(function() local fresh=data();return fresh~=nil and fresh.TeamEquipped==index end,3)
+    end
+    local function equipped()
+        local current=data()
+        local team=current and type(current.Teams)=="table" and current.Teams[current.TeamEquipped]
+        return type(team)=="table" and type(team.Pets)=="table" and #team.Pets or 0
+    end
+    -- Switches to a team named "Holiday Bells" (or an empty one, renamed), unequips everything on
+    -- it and equips the best Bell pets. With no spare team the current pets are left alone.
+    local teamReady
     local function bellTeam()
         local current=data()
+        local teams=current and type(current.Teams)=="table" and current.Teams or {}
+        local previous=current and current.TeamEquipped
         local pick
-        for index,team in ipairs(current and type(current.Teams)=="table" and current.Teams or {}) do
+        for index,team in ipairs(teams) do
             if type(team)=="table" then
                 if tostring(team.Name)=="Holiday Bells" then pick=index;break end
-                if not pick and (type(team.Pets)~="table" or #team.Pets==0) then pick=index end
+                if not pick and index~=previous and (type(team.Pets)~="table" or #team.Pets==0) then pick=index end
             end
         end
-        local previous=current and current.TeamEquipped
-        if not pick or not previous then return nil end
-        if previous~=pick then
-            ctx.Fire("EquipTeam",pick)
-            if not waitFor(function() local fresh=data();return fresh~=nil and fresh.TeamEquipped==pick end,3) then return nil end
+        if not pick or not previous then ctx.Say("No empty pet team for Holiday Bells, so farming with your current pets.");return end
+        if teamReady==pick and previous==pick then return end
+        if previous~=pick then state().team=previous;save() end
+        if not switchTeam(pick) then return end
+        if tostring(teams[pick].Name)~="Holiday Bells" then ctx.Fire("RenameTeam","Holiday Bells");task.wait(0.5) end
+        if equipped()>0 then
+            ctx.Fire("UnequipAllPets")
+            waitFor(function() return equipped()==0 end,3)
         end
-        if tostring(current.Teams[pick].Name)~="Holiday Bells" then ctx.Fire("RenameTeam","Holiday Bells");task.wait(0.5) end
-        ctx.Fire("EquipBestPets",BELLS)
+        for _=1,3 do
+            ctx.Fire("EquipBestPets",BELLS)
+            if waitFor(function() return equipped()>0 end,3) then teamReady=pick;break end
+        end
         task.wait(0.5)
-        return previous~=pick and previous or nil
+    end
+    -- Farming is over: normal pickup range and the old team.
+    function W.Restore()
+        if ctx.AutoCollect then pcall(ctx.AutoCollect,false) end
+        teamReady=nil
+        local team=state().team
+        if team and switchTeam(team) then state().team=nil;save() end
     end
     local farmAt=0
     -- One pass of at most `seconds`; the caller repeats it, so other jobs get a turn in between.
-    function W.Farm(done,seconds)
+    -- The Bell team stays on until done() is true.
+    function W.Farm(done,seconds,target)
         if os.clock()<farmAt then return false end
-        local got=0
+        local got=false
         local went=ctx.Away(function()
-            local previous=bellTeam()
-            local ok,reason=pcall(function()
-                if not W.Enter() then return end
-                task.wait(1)
-                local start,last,spot=os.clock(),os.clock(),0
-                while ctx.Active() and not done() and os.clock()-start<(seconds or 120) do
-                    local count=collect()
-                    got+=count
-                    if count>0 then last=os.clock();ctx.Say("Farming Holiday Bells ("..short(bells())..").");task.wait(0.2)
-                    else
-                        if os.clock()-last>45 then break end
-                        spot=spot%#SPOTS+1
-                        ctx.Hold(SPOTS[spot])
-                        task.wait(1)
-                    end
+            -- Before the team change: the game works the pickup range out when pets change.
+            if ctx.AutoCollect then pcall(ctx.AutoCollect,true) end
+            bellTeam()
+            if not W.Enter() then return end
+            task.wait(1)
+            local start,last,spot=os.clock(),os.clock(),0
+            local before=bells()
+            while ctx.Active() and not done() and os.clock()-start<(seconds or 120) do
+                -- The game's own auto collect takes most of them; whatever it leaves is swept up.
+                local count=collect()
+                local total=bells()
+                if total>before then got=true;last=os.clock() end
+                before=total
+                ctx.Say("Farming Holiday Bells ("..short(total)..(target and " / "..short(target) or "")..").")
+                if count>0 then task.wait(0.2)
+                else
+                    if os.clock()-last>45 then break end
+                    spot=spot%#SPOTS+1
+                    ctx.Hold(SPOTS[spot])
+                    task.wait(1)
                 end
-            end)
-            if previous then ctx.Fire("EquipTeam",previous);task.wait(0.5) end
-            if not ok then error(reason,0) end
+            end
         end)
-        if went and got==0 and not done() then
+        if went and not got and not done() then
             farmAt=os.clock()+300
+            W.Restore()
             ctx.Say("No Holiday Bells to pick up; trying again in 5 minutes.")
-        end
+        elseif went and done() then W.Restore() end
         return went
     end
     -- When the egg costs Holiday Bells and there aren't enough for one full hatch, farms until
-    -- there are enough for 25.
-    local refilling=false
+    -- ctx.Target() (10B by default) is reached.
+    function W.Refilling() return state().refilling==true end
+    local function setRefilling(value)
+        if W.Refilling()~=value then state().refilling=value or nil;save() end
+    end
     function W.Refill(egg,enabled)
         local ok,price=pcall(ctx.HatchCost,egg)
         price=ok and tonumber(price) or nil
-        if not price or price<=0 then refilling=false;return end
-        if bells()<price then refilling=true elseif bells()>=price*25 then refilling=false end
-        if refilling then W.Farm(function() return not enabled() or bells()>=price*25 end) end
+        if not price or price<=0 then W.Stop();return end
+        local target=math.max(price,ctx.Target and tonumber(ctx.Target()) or 10e9)
+        if bells()<price then setRefilling(true) elseif bells()>=target then W.Stop() end
+        if not W.Refilling() then return end
+        W.Farm(function() return not enabled() or bells()>=target end,300,target)
+        if not enabled() or bells()>=target then
+            W.Stop()
+            ctx.Say("Holiday Bells refilled ("..short(bells())..").")
+        end
+    end
+    -- Called when nothing is farming; puts the team back if a refill was cut short.
+    function W.Stop()
+        if W.Refilling() then setRefilling(false) end
+        if state().team or teamReady then W.Restore() end
     end
     return W
 end
