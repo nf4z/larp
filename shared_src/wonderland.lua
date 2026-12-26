@@ -265,9 +265,8 @@ return function(ctx)
         elseif went and done() then W.Restore() end
         return went
     end
-    -- When the egg costs Holiday Bells and there are fewer than START full hatches left, farms
-    -- until ctx.Target() (10B by default) is reached.
-    local START=10
+    -- Under START Holiday Bells, whatever egg is picked: farms until ctx.Target() (10B by default).
+    local START=1e6
     local FULL={["Nice Egg"]=120000,["Naughty Egg"]=120000,["Super Xmas Egg"]=300000}
     function W.Refilling() return state().refilling==true end
     -- A refill wants its turn now (false during the pause after finding no pickups).
@@ -282,11 +281,10 @@ return function(ctx)
     local function setRefilling(value)
         if W.Refilling()~=value then state().refilling=value or nil;save() end
     end
-    function W.Refill(egg,enabled)
-        local price=W.Price(egg)
-        if not price then W.Stop();ctx.Say("Bell farming is idle: "..tostring(egg).." doesn't cost Holiday Bells.");return end
-        local target=math.max(price,ctx.Target and tonumber(ctx.Target()) or 10e9)
-        local start=math.min(price*START,target)
+    function W.Refill(enabled)
+        if not data() then ctx.Say("Bell farming: waiting for your game data to load.");return end
+        local target=ctx.Target and tonumber(ctx.Target()) or 10e9
+        local start=math.min(START,target)
         if bells()<start then setRefilling(true) elseif bells()>=target then W.Stop() end
         if not W.Refilling() then ctx.Say("Holiday Bells: "..short(bells())..". Farming starts below "..short(start)..".");return end
         if W.Farm(function() return not enabled() or bells()>=target end,300,target)==false and W.Waiting() then
