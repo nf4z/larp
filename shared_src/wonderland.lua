@@ -259,26 +259,39 @@ return function(ctx)
             end
         end)
         if went and not got and not done() then
-            farmAt=os.clock()+300
+            farmAt=os.clock()+60
             W.Restore()
-            ctx.Say("No Holiday Bells to pick up; trying again in 5 minutes.")
+            ctx.Say("No Holiday Bells to pick up; trying again in a minute.")
         elseif went and done() then W.Restore() end
         return went
     end
-    -- When the egg costs Holiday Bells and there aren't enough for one full hatch, farms until
-    -- ctx.Target() (10B by default) is reached.
+    -- When the egg costs Holiday Bells and there are fewer than START full hatches left, farms
+    -- until ctx.Target() (10B by default) is reached.
+    local START=10
+    local FULL={["Nice Egg"]=120000,["Naughty Egg"]=120000,["Super Xmas Egg"]=300000}
     function W.Refilling() return state().refilling==true end
+    -- A refill wants its turn now (false during the pause after finding no pickups).
+    function W.Waiting() return W.Refilling() and os.clock()>=farmAt end
+    -- Bells for one full hatch, nil for eggs that cost something else.
+    function W.Price(egg)
+        local ok,price=pcall(ctx.HatchCost,egg)
+        if not ok then return FULL[egg] end
+        price=tonumber(price)
+        return price and price>0 and price or nil
+    end
     local function setRefilling(value)
         if W.Refilling()~=value then state().refilling=value or nil;save() end
     end
     function W.Refill(egg,enabled)
-        local ok,price=pcall(ctx.HatchCost,egg)
-        price=ok and tonumber(price) or nil
-        if not price or price<=0 then W.Stop();return end
+        local price=W.Price(egg)
+        if not price then W.Stop();ctx.Say("Bell farming is idle: "..tostring(egg).." doesn't cost Holiday Bells.");return end
         local target=math.max(price,ctx.Target and tonumber(ctx.Target()) or 10e9)
-        if bells()<price then setRefilling(true) elseif bells()>=target then W.Stop() end
-        if not W.Refilling() then return end
-        W.Farm(function() return not enabled() or bells()>=target end,300,target)
+        local start=math.min(price*START,target)
+        if bells()<start then setRefilling(true) elseif bells()>=target then W.Stop() end
+        if not W.Refilling() then ctx.Say("Holiday Bells: "..short(bells())..". Farming starts below "..short(start)..".");return end
+        if W.Farm(function() return not enabled() or bells()>=target end,300,target)==false and W.Waiting() then
+            ctx.Say("Out of Holiday Bells ("..short(bells()).."): waiting for a quest or special egg to finish.")
+        end
         if not enabled() or bells()>=target then
             W.Stop()
             ctx.Say("Holiday Bells refilled ("..short(bells())..").")

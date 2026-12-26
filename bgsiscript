@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 98 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 99 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 98 then
+if prior and prior.Starting and prior.Revision == 99 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 98, ScriptVersion = "v187", State = private}
+local runtime = {Starting = true, Revision = 99, ScriptVersion = "v188", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -2936,6 +2936,10 @@ do
     function private.PacedHatch(egg, amount)
         if type(egg) ~= "string" or egg == "" or not load() then return false end
         if private.LiveEgg then egg = private.LiveEgg(egg) end
+        if private.SavingBells and private.SavingBells(egg) then
+            task.wait(0.5)
+            return false
+        end
         private.LastHatchEgg, private.LastHatchAt = egg, os.clock()
         local wait = nextOpen() - 0.25 - serverNow()
         if wait > 0 then
@@ -3302,26 +3306,39 @@ return function(ctx)
             end
         end)
         if went and not got and not done() then
-            farmAt=os.clock()+300
+            farmAt=os.clock()+60
             W.Restore()
-            ctx.Say("No Holiday Bells to pick up; trying again in 5 minutes.")
+            ctx.Say("No Holiday Bells to pick up; trying again in a minute.")
         elseif went and done() then W.Restore() end
         return went
     end
-    -- When the egg costs Holiday Bells and there aren't enough for one full hatch, farms until
-    -- ctx.Target() (10B by default) is reached.
+    -- When the egg costs Holiday Bells and there are fewer than START full hatches left, farms
+    -- until ctx.Target() (10B by default) is reached.
+    local START=10
+    local FULL={["Nice Egg"]=120000,["Naughty Egg"]=120000,["Super Xmas Egg"]=300000}
     function W.Refilling() return state().refilling==true end
+    -- A refill wants its turn now (false during the pause after finding no pickups).
+    function W.Waiting() return W.Refilling() and os.clock()>=farmAt end
+    -- Bells for one full hatch, nil for eggs that cost something else.
+    function W.Price(egg)
+        local ok,price=pcall(ctx.HatchCost,egg)
+        if not ok then return FULL[egg] end
+        price=tonumber(price)
+        return price and price>0 and price or nil
+    end
     local function setRefilling(value)
         if W.Refilling()~=value then state().refilling=value or nil;save() end
     end
     function W.Refill(egg,enabled)
-        local ok,price=pcall(ctx.HatchCost,egg)
-        price=ok and tonumber(price) or nil
-        if not price or price<=0 then W.Stop();return end
+        local price=W.Price(egg)
+        if not price then W.Stop();ctx.Say("Bell farming is idle: "..tostring(egg).." doesn't cost Holiday Bells.");return end
         local target=math.max(price,ctx.Target and tonumber(ctx.Target()) or 10e9)
-        if bells()<price then setRefilling(true) elseif bells()>=target then W.Stop() end
-        if not W.Refilling() then return end
-        W.Farm(function() return not enabled() or bells()>=target end,300,target)
+        local start=math.min(price*START,target)
+        if bells()<start then setRefilling(true) elseif bells()>=target then W.Stop() end
+        if not W.Refilling() then ctx.Say("Holiday Bells: "..short(bells())..". Farming starts below "..short(start)..".");return end
+        if W.Farm(function() return not enabled() or bells()>=target end,300,target)==false and W.Waiting() then
+            ctx.Say("Out of Holiday Bells ("..short(bells()).."): waiting for a quest or special egg to finish.")
+        end
         if not enabled() or bells()>=target then
             W.Stop()
             ctx.Say("Holiday Bells refilled ("..short(bells())..").")
@@ -3336,6 +3353,19 @@ return function(ctx)
 end
     end)()(context)
     private.LiveEgg = private.Wonderland.LiveEgg
+    local function refillOn()
+        local hub = getgenv().HubSettings
+        local christmas = type(hub) == "table" and hub.christmas
+        return type(christmas) == "table" and christmas.bellRefill == true and christmas.bellFarm ~= true
+    end
+    -- A Bell refill is due: quests let it go first.
+    function private.BellsWaiting() return refillOn() and private.Wonderland.Waiting() end
+    -- Between farming trips the Bells are saved up, not hatched away. Quest and 5x eggs still hatch.
+    function private.SavingBells(egg)
+        if not refillOn() or not private.Wonderland.Refilling() then return false end
+        if getgenv().questActive and getgenv().questEgg then return false end
+        return private.Wonderland.Price(private.LiveEgg(egg)) ~= nil
+    end
 end
 
 -- // Startup diagnostics \\ --
@@ -8998,7 +9028,9 @@ local function startSpamE()
     if spamEThread then return end
     spamEThread = task.spawn(function()
         while spamEEnabled do
-            if pressE() then
+            if private.SavingBells(bountyEnabled and currentBountyEgg or selectedEgg) then
+                task.wait(0.5)
+            elseif pressE() then
                 task.wait(0.05)
             else
                 local eggToHatch
@@ -13410,7 +13442,8 @@ end
 local function anyQuestEgg()
     local hs = getgenv().HubSettings
     local picked = hs and hs.eggs and hs.eggs.selectedEgg
-    if type(picked) == "string" and picked ~= "" and EggScanner.IsHatchable(picked) ~= false then return picked end
+    if type(picked) == "string" and picked ~= "" and EggScanner.IsHatchable(picked) ~= false
+        and not private.SavingBells(picked) then return picked end
     return "Common Egg"
 end
 -- Hatches eggName until the quest is done. Progress is watched: 20 s without any goes back to
@@ -13425,7 +13458,7 @@ local function hatchForQuest(quest, eggName)
     end
     task.wait(0.5)
     local last, lastAt, retries = questProgress(quest.id), os.clock(), 0
-    while questOpen(quest) do
+    while questOpen(quest) and not private.BellsWaiting() do
         getgenv().PacedHatch(eggName, HATCH_AMOUNT)
         task.wait(0.1)
         local now = questProgress(quest.id)
@@ -13660,6 +13693,7 @@ end
 local function questLoop(filter)
     return function()
         while true do
+            while private.BellsWaiting() do task.wait(1) end
             local quests = getActiveQuests(filter)
             if #quests == 0 then
                 skippedQuests = {}
@@ -16367,7 +16401,7 @@ end
             toggle("Auto Christmas Upgrades","Buys Luck, Secret Luck and Infinity Luck upgrades with Gifts.","upgrades","rbxassetid://91505452244019")
             tab:Section({Title="Christmas Wonderland"})
             toggle("Auto Coal / Giftbag","Keeps Coal running on the Naughty Egg and Giftbag on the Nice Egg while you hatch them.","eggPotions","rbxassetid://115084184606522")
-            toggle("Auto Farm Bells When Out","When you can't afford your egg: switches to a spare team, unequips all, equips best for Holiday Bells and collects pickups until the amount below, then goes back to hatching.","bellRefill","rbxassetid://92985602821379")
+            toggle("Auto Farm Bells When Out","When you're down to about 10 hatches of Bells: switches to a spare team, unequips all, equips best for Holiday Bells and collects pickups until the amount below, then goes back to hatching.","bellRefill","rbxassetid://92985602821379")
             local function bellText(value)
                 for _,unit in ipairs({{1e12,"T"},{1e9,"B"},{1e6,"M"},{1e3,"K"}}) do if value>=unit[1] then return string.format("%g",value/unit[1])..unit[2] end end
                 return tostring(value)
@@ -16502,7 +16536,10 @@ end
                 if config.bellFarm then W.Farm(function() return config.bellFarm~=true end,120)
                 elseif config.bellRefill and hatching and eggs.selectedEgg then
                     W.Refill(W.LiveEgg(eggs.selectedEgg),function() return config.bellRefill==true end)
-                else W.Stop() end
+                else
+                    W.Stop()
+                    if config.bellRefill then say("Bell farming is idle: pick an egg and turn on Auto Hatch or Auto Spam E.") end
+                end
             end
             local function pads()
                 local christmas=workspace:FindFirstChild("Christmas26")

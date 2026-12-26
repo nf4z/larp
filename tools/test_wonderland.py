@@ -76,14 +76,14 @@ f=fixture();f.stuck=true;f.data.HolidayBells=210e6;f.w.Track();clock+=10;f.w.Tra
 f=fixture();local id=0
 f.spawn=function()while #f.pickups.kids<8 do id+=1;local p;p=node("p"..id,{},{GetPivot=function()return{Position=Vector3.new(-1843,19,-4946)}end,Destroy=function()table.remove(f.pickups.kids,table.find(f.pickups.kids,p))end});table.insert(f.pickups.kids,p)end end
 local on=function()return true end
-f.data.HolidayBells=130000;f.w.Refill("Nice Egg",on);assert(f.away==0,"Enough Bells: keep hatching")
+f.data.HolidayBells=1300000;f.w.Refill("Nice Egg",on);assert(f.away==0,"Enough Bells: keep hatching")
 f.data.HolidayBells=5000;f.w.Refill("Common Egg",on);assert(f.away==0,"Egg that costs something else")
 f.target=3000000;f.w.Refill("Nice Egg",on)
 assert(f.w.Refilling()or f.data.HolidayBells>=3000000)
 for _=1,200 do if not f.w.Refilling()then break end f.w.Refill("Nice Egg",on)end
 assert(f.data.HolidayBells>=3000000 and f.data.HolidayBells<3100000);local trips=f.away;f.w.Refill("Nice Egg",on);assert(f.away==trips,"Stops at the target")
 assert(f.data.TeamEquipped==1 and f.data.Teams[2].Name=="Holiday Bells"and #f.data.Teams[1].Pets==1 and not f.radius,"Old team back and untouched")
-f.data.HolidayBells=200000;f.w.Refill("Nice Egg",on);assert(f.away==trips,"Below the target but not out: keeps hatching")
+f.data.HolidayBells=1300000;f.w.Refill("Nice Egg",on);assert(f.away==trips,"Below the target but not out: keeps hatching")
 -- out again: the old Bell team is cleared before equipping best
 f.sent={};f.data.HolidayBells=0;f.w.Refill("Nice Egg",on)
 local order={}for i,a in ipairs(f.sent)do order[a]=order[a]or i end
@@ -99,7 +99,15 @@ f=fixture();f.ctx.Hold=function(p)f.pos=p;f.data.HolidayBells+=5e6 end
 f.w.Refill("Nice Egg",on);assert(f.data.TeamEquipped==2);f.w.Stop();assert(f.data.TeamEquipped==1 and not f.w.Refilling()and not f.radius)
 -- no spare team: never strips the team in use
 f=fixture();f.data.Teams={{Name="Main",Pets={1}}};f.w.Refill("Nice Egg",on);assert(not table.find(f.sent,"UnequipAllPets")and not table.find(f.sent,"EquipBestPets")and #f.data.Teams[1].Pets==1)
-f=fixture();f.w.Refill("Nice Egg",on);assert(f.away==1 and f.data.TeamEquipped==1);clock+=10;f.w.Refill("Nice Egg",on);assert(f.away==1,"No pickups: backs off");clock+=300;f.w.Refill("Nice Egg",on);assert(f.away==2)
+f=fixture();f.w.Refill("Nice Egg",on);assert(f.away==1 and f.data.TeamEquipped==1);clock+=10;f.w.Refill("Nice Egg",on);assert(f.away==1,"No pickups: backs off");clock+=60;f.w.Refill("Nice Egg",on);assert(f.away==2)
+-- 630K is only a few hatches: start; while a quest holds the account, the refill stays queued
+f=fixture();f.data.HolidayBells=630498;local busy=true;local away=f.ctx.Away
+f.ctx.Away=function(work)if busy then return false end return away(work)end
+f.ctx.Hold=function(p)f.pos=p;f.data.HolidayBells+=5e6 end
+f.w.Refill("Nice Egg",on);assert(f.w.Waiting()and f.away==0);busy=false;f.w.Refill("Nice Egg",on);assert(f.away==1 and f.w.Refilling())
+-- the game's price lookup failing must not switch farming off
+f=fixture();f.ctx.HatchCost=function()error("no module")end;f.data.HolidayBells=630498
+assert(f.w.Price("Super Xmas Egg")==300000 and not f.w.Price("Common Egg"));f.w.Refill("Super Xmas Egg",on);assert(f.away==1)
 print("Christmas Wonderland: egg rotation, potions, wheel, track, Bell farming and teams: PASS")
 '''
 def run(code):
