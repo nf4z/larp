@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 100 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 101 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 100 then
+if prior and prior.Starting and prior.Revision == 101 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 100, ScriptVersion = "v189", State = private}
+local runtime = {Starting = true, Revision = 101, ScriptVersion = "v190", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -845,6 +845,12 @@ local function applyBgsiSettings()
     set("minigames", "cartDifficulty", str(minigame.CART_DIFFICULTY))
     set("intro", "enabled", bool(misc.SKIP_INTRO))
     set("effects", "lowGraphics", bool(misc.LOW_GRAPHICS))
+    set("effects", "lowestQuality", bool(misc.LOWEST_QUALITY))
+    set("effects", "fpsBoost", bool(misc.FPS_BOOST))
+    set("effects", "noParticles", bool(misc.DISABLE_PARTICLES))
+    set("effects", "hidePets", bool(misc.HIDE_PETS))
+    set("effects", "noTextures", bool(misc.REMOVE_TEXTURES))
+    set("effects", "fullBright", bool(misc.FULL_BRIGHT))
 
     print("[@qtrzip] Applied getgenv().bgsiSettings")
 end
@@ -15236,31 +15242,38 @@ end
 -- Each effect walks Workspace and Lighting in 25 ms slices on its own thread. The old passes
 -- walked all of `game` without yielding, which froze the client, got the thread stopped on
 -- ZeroFarm (it stops code that runs ~250 ms without yielding) and could error on CoreGui.
-local effectsBusy = false
+local sweepQueue, sweeping = {}, false
 local function sweep(label, apply)
-    if effectsBusy then print("[FPS] " .. label .. " skipped: another effect is still running"); return end
-    effectsBusy = true
+    table.insert(sweepQueue, {label = label, apply = apply})
+    if sweeping then return end
+    sweeping = true
     task.spawn(function()
-        local count, last = 0, os.clock()
-        for _, root in ipairs({workspace, Lighting}) do
-            local ok, list = pcall(root.GetDescendants, root)
-            if ok then
-                for _, v in ipairs(list) do
-                    if not runtime.Active then break end
-                    local good, changed = pcall(apply, v)
-                    if good and changed then count = count + 1 end
-                    if os.clock() - last > 0.025 then task.wait(); last = os.clock() end
+        while runtime.Active and #sweepQueue > 0 do
+            local job = table.remove(sweepQueue, 1)
+            local count, last = 0, os.clock()
+            for _, root in ipairs({workspace, Lighting}) do
+                local ok, list = pcall(root.GetDescendants, root)
+                if ok then
+                    for _, v in ipairs(list) do
+                        if not runtime.Active then break end
+                        local good, changed = pcall(job.apply, v)
+                        if good and changed then count = count + 1 end
+                        if os.clock() - last > 0.025 then task.wait(); last = os.clock() end
+                    end
                 end
             end
+            print("[FPS] " .. job.label .. ": " .. count .. " changes")
         end
-        effectsBusy = false
-        print("[FPS] " .. label .. ": " .. count .. " changes")
+        sweeping = false
     end)
 end
 
+-- Parts that stream in later are set directly: remembering each one's old value would keep every
+-- pet and pickup that ever spawned in memory.
+local streaming = false
 local function off(v, prop, value)
     if v[prop] == value then return false end
-    runtime.Set(v, prop, value)
+    if streaming then v[prop] = value else runtime.Set(v, prop, value) end
     return true
 end
 
@@ -15292,9 +15305,11 @@ local function jmxApply(v)
     return false
 end
 
+local capped = false
 local function fpsJMX()
     -- ZeroFarm sets the tab frame rate in script settings; a higher cap only costs CPU there.
-    if getfpscap and setfpscap and not private.IsZeroFarm then
+    if getfpscap and setfpscap and not private.IsZeroFarm and not capped then
+        capped = true
         local oldCap = getfpscap()
         table.insert(runtime.Restore, function() setfpscap(oldCap) end)
         setfpscap(120)
@@ -15305,73 +15320,133 @@ local function fpsJMX()
     sweep("JMX FPS Boost", jmxApply)
 end
 
-local function fps1_DisableParticles()
-    sweep("Disable Particles & Materials", function(v)
-        if v:IsA("BasePart") then return off(v, "Material", Enum.Material.SmoothPlastic) end
-        if isEffect(v) then return v:IsA("Explosion") and off(v, "Visible", false) or off(v, "Enabled", false) end
-        if v:IsA("PostEffect") then return off(v, "Enabled", false) end
-        if v:IsA("Decal") or v:IsA("Texture") then return off(v, "Transparency", 1) end
-        if v:IsA("Sky") then runtime.Set(v, "Parent", nil); return true end
-        return false
-    end)
+local function particlesApply(v)
+    if v:IsA("BasePart") then return off(v, "Material", Enum.Material.SmoothPlastic) end
+    if isEffect(v) then return v:IsA("Explosion") and off(v, "Visible", false) or off(v, "Enabled", false) end
+    if v:IsA("PostEffect") then return off(v, "Enabled", false) end
+    if v:IsA("Decal") or v:IsA("Texture") then return off(v, "Transparency", 1) end
+    if v:IsA("Sky") and not streaming then runtime.Set(v, "Parent", nil); return true end
+    return false
 end
 
-local function fps2_HidePets()
-    sweep("Hide Pets & Effects", function(v)
-        if v:IsA("ParticleEmitter") or v:IsA("Beam") or v:IsA("Trail") then return off(v, "Enabled", false) end
-        if v:IsA("BasePart") and v.Transparency < 1 then
-            local model = v:FindFirstAncestorWhichIsA("Model")
-            while model do
-                if model.Parent and model.Parent.Name == "Pets" then return off(v, "Transparency", 1) end
-                model = model.Parent and model.Parent:FindFirstAncestorWhichIsA("Model")
-            end
+local function petsApply(v)
+    if v:IsA("ParticleEmitter") or v:IsA("Beam") or v:IsA("Trail") then return off(v, "Enabled", false) end
+    if v:IsA("BasePart") and v.Transparency < 1 then
+        local model = v:FindFirstAncestorWhichIsA("Model")
+        while model do
+            if model.Parent and model.Parent.Name == "Pets" then return off(v, "Transparency", 1) end
+            model = model.Parent and model.Parent:FindFirstAncestorWhichIsA("Model")
         end
-        return false
-    end)
+    end
+    return false
 end
 
-local function fps3_RemoveTextures()
-    runtime.Set(Lighting, "GlobalShadows", false)
-    runtime.Set(Lighting, "Outlines", false)
-    sweep("Remove Shadows & Textures", function(v)
-        if v:IsA("Decal") or v:IsA("Texture") then return off(v, "Texture", "") end
-        if v:IsA("ParticleEmitter") or v:IsA("Beam") or v:IsA("Trail") or v:IsA("Sparkles") then return off(v, "Enabled", false) end
-        if v:IsA("BasePart") then
-            local a = off(v, "Material", Enum.Material.SmoothPlastic)
-            local b = off(v, "CastShadow", false)
-            return a or b
-        end
-        return false
-    end)
+local function texturesApply(v)
+    if v:IsA("Decal") or v:IsA("Texture") then return off(v, "Texture", "") end
+    if v:IsA("ParticleEmitter") or v:IsA("Beam") or v:IsA("Trail") or v:IsA("Sparkles") then return off(v, "Enabled", false) end
+    if v:IsA("BasePart") then
+        local a = off(v, "Material", Enum.Material.SmoothPlastic)
+        local b = off(v, "CastShadow", false)
+        return a or b
+    end
+    return false
 end
 
--- Saved Low Graphics toggle: the game's own Settings > Low Detail Mode, the JMX boost, and
--- the boost applied to anything that streams in while it is on.
+-- Saved effect toggles. Each one runs once over what's there, then on whatever streams in while
+-- it's on. They live in HubSettings.effects, so the Leader's sync hands them to every account.
 local effectSettings = type(getgenv().HubSettings.effects) == "table" and getgenv().HubSettings.effects or {}
 getgenv().HubSettings.effects = effectSettings
-local lowGraphicsConnection
-local function gameLowDetail(on)
-    pcall(function()
-        local data = LocalData:Get()
-        local current = data and data.Settings and data.Settings["Low Detail Mode"]
-        if type(current) ~= "boolean" or current == on then return end
-        RE:FireServer("SetSetting", "Low Detail Mode", on)
-    end)
-end
-local function setLowGraphics(on)
-    if lowGraphicsConnection then lowGraphicsConnection:Disconnect(); lowGraphicsConnection = nil end
-    gameLowDetail(on)
+local EFFECTS = {
+    lowGraphics = {label = "Low Graphics", apply = jmxApply, start = fpsJMX},
+    fpsBoost = {label = "FPS Boost", apply = jmxApply, start = fpsJMX},
+    noParticles = {label = "Disable Particles & Materials", apply = particlesApply},
+    hidePets = {label = "Hide Pets & Effects", apply = petsApply},
+    noTextures = {label = "Remove Shadows & Textures", apply = texturesApply, start = function()
+        runtime.Set(Lighting, "GlobalShadows", false)
+        runtime.Set(Lighting, "Outlines", false)
+    end},
+}
+local activeEffects, streamConnection = {}, nil
+local function setEffect(key, on)
+    local effect = EFFECTS[key]
+    if (activeEffects[key] ~= nil) == on then return end
+    activeEffects[key] = on and effect.apply or nil
     if on then
-        fpsJMX()
-        lowGraphicsConnection = runtime.Connect(workspace.DescendantAdded, function(v) pcall(jmxApply, v) end)
+        if effect.start then effect.start() end
+        if effect.apply ~= jmxApply then sweep(effect.label, effect.apply) end
+    end
+    if next(activeEffects) and not streamConnection then
+        streamConnection = runtime.Connect(workspace.DescendantAdded, function(v)
+            streaming = true
+            for _, apply in pairs(activeEffects) do pcall(apply, v) end
+            streaming = false
+        end)
+    elseif not next(activeEffects) and streamConnection then
+        streamConnection:Disconnect(); streamConnection = nil
     end
 end
 
-local function fullBright()
-    safeSet(Lighting, "Brightness", 5)
-    safeSet(Lighting, "Ambient", Color3.fromRGB(255, 255, 255))
-    safeSet(Lighting, "OutdoorAmbient", Color3.fromRGB(255, 255, 255))
-    safeSet(Lighting, "FogEnd", math.huge)
+-- On unless it was turned off: Roblox's graphics quality at 1.
+local function lowestQuality() return effectSettings.lowestQuality ~= false end
+local function applyQuality()
+    local on = lowestQuality()
+    -- The Graphics Quality slider in Roblox's own menu.
+    pcall(function()
+        local slider = UserSettings():GetService("UserGameSettings")
+        local lowest = Enum.SavedQualitySetting.QualityLevel1
+        if on then slider.SavedQualityLevel = lowest
+        elseif slider.SavedQualityLevel == lowest then slider.SavedQualityLevel = Enum.SavedQualitySetting.Automatic end
+    end)
+    pcall(function()
+        local rendering = sharedEnvironment.settings().Rendering
+        local lowest = Enum.QualityLevel.Level01
+        if on then rendering.QualityLevel = lowest
+        elseif rendering.QualityLevel == lowest then rendering.QualityLevel = Enum.QualityLevel.Automatic end
+    end)
+end
+-- The game's own Settings menu, saved on the account. Hide Pets leaves its setting alone until
+-- the toggle has been used once (nil).
+local function applyGameSettings()
+    local wanted = {["Low Detail Mode"] = lowestQuality() or effectSettings.lowGraphics == true, ["Ultra Low Detail Mode"] = lowestQuality(), ["Hide All Pets"] = effectSettings.hidePets}
+    local data = LocalData:Get()
+    local current = data and data.Settings
+    if type(current) ~= "table" then return false end
+    for name, on in pairs(wanted) do
+        if (current[name] == true) ~= on then RE:FireServer("SetSetting", name, on) end
+    end
+    return true
+end
+local function refreshQuality()
+    applyQuality()
+    pcall(applyGameSettings)
+end
+
+local brightOn = false
+local function fullBright(on)
+    if on == brightOn then return end
+    brightOn = on
+    if not on then return end
+    task.spawn(function()
+        -- The game sets its own lighting when the area changes, so this is kept up.
+        while brightOn and runtime.Active do
+            safeSet(Lighting, "Brightness", 5)
+            safeSet(Lighting, "Ambient", Color3.fromRGB(255, 255, 255))
+            safeSet(Lighting, "OutdoorAmbient", Color3.fromRGB(255, 255, 255))
+            safeSet(Lighting, "FogEnd", math.huge)
+            task.wait(5)
+        end
+    end)
+end
+
+local function startEffects()
+    for key in pairs(EFFECTS) do if effectSettings[key] == true then setEffect(key, true) end end
+    if effectSettings.fullBright == true then fullBright(true) end
+    applyQuality()
+    for _ = 1, 30 do -- your game data can take a moment to load
+        local ok, done = pcall(applyGameSettings)
+        if ok and done then break end
+        task.wait(2)
+    end
 end
 
 -- ======================================
@@ -15746,56 +15821,45 @@ autoTradeStatus = OtherTab:Paragraph({
 OtherTab:Section({ Title = "Effects" })
 
 OtherTab:Toggle({
-    Title = "Low Graphics",
-    Desc = "Turns on the game's Low Detail Mode and the FPS boost, including parts that load later. Off stops new changes; rejoin to undo the rest",
-    Value = effectSettings.lowGraphics == true,
+    Title = "Lowest Quality",
+    Desc = "Sets Roblox graphics quality to 1 and turns on the game's Low and Ultra Low Detail modes",
+    Value = lowestQuality(),
     Callback = function(v)
-        effectSettings.lowGraphics = v == true
+        effectSettings.lowestQuality = v == true
         private.saveHubSettings()
-        setLowGraphics(v == true)
+        refreshQuality()
     end,
 })
-if effectSettings.lowGraphics == true then task.defer(setLowGraphics, true) end
-
-OtherTab:Button({
-    Title = "JMX FPS Boost (Aggressive)",
-    Desc = "Maximum FPS boost — removes shadows, textures, particles",
-    Callback = function()
-        fpsJMX()
+local function effectToggle(key, title, desc)
+    OtherTab:Toggle({
+        Title = title,
+        Desc = desc,
+        Value = effectSettings[key] == true,
+        Callback = function(v)
+            effectSettings[key] = v == true
+            private.saveHubSettings()
+            setEffect(key, v == true)
+            pcall(applyGameSettings)
+        end,
+    })
+end
+-- Turning one off stops new changes; what it already changed comes back after a rejoin or sync.
+effectToggle("lowGraphics", "Low Graphics", "Low Detail Mode plus the FPS boost. Rejoin after turning off to undo")
+effectToggle("fpsBoost", "FPS Boost", "Maximum FPS boost: no shadows, textures or particles")
+effectToggle("noParticles", "No Particles", "Removes particles and effects, and makes materials plain")
+effectToggle("hidePets", "Hide Pets", "Hides all pets and their effects")
+effectToggle("noTextures", "No Textures", "Removes decals, textures and shadows")
+OtherTab:Toggle({
+    Title = "Fullbright",
+    Desc = "Makes everything visible",
+    Value = effectSettings.fullBright == true,
+    Callback = function(v)
+        effectSettings.fullBright = v == true
+        private.saveHubSettings()
+        fullBright(v == true)
     end,
 })
-
-OtherTab:Button({
-    Title = "Disable Particles & Materials",
-    Desc = "Removes particles, effects, and forces SmoothPlastic",
-    Callback = function()
-        fps1_DisableParticles()
-    end,
-})
-
-OtherTab:Button({
-    Title = "Hide Pets & Effects",
-    Desc = "Hides all pet models and effects",
-    Callback = function()
-        fps2_HidePets()
-    end,
-})
-
-OtherTab:Button({
-    Title = "Remove Shadows & Textures",
-    Desc = "Removes all decals, textures, and shadows",
-    Callback = function()
-        fps3_RemoveTextures()
-    end,
-})
-
-OtherTab:Button({
-    Title = "Click for Brightness",
-    Desc = "Fullbright — makes everything visible",
-    Callback = function()
-        fullBright()
-    end,
-})
+task.defer(startEffects)
 
 print("[Misc] Loaded!")
         end)
