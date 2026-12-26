@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 102 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 103 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 102 then
+if prior and prior.Starting and prior.Revision == 103 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 102, ScriptVersion = "v191", State = private}
+local runtime = {Starting = true, Revision = 103, ScriptVersion = "v192", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -788,6 +788,9 @@ local function applyBgsiSettings()
 
     -- Pets
     if type(pets.AUTO_DELETE) == "boolean" then set("pets", "autoDeleteRarity", pets.AUTO_DELETE) end
+
+    set("superTeam", "auto", bool(pets.AUTO_EQUIP_SUPERS))
+    if type(pets.SUPERS_TO_EQUIP) == "table" then set("superTeam", "picks", table.clone(pets.SUPERS_TO_EQUIP)) end
 
     -- Rebirth machine
     set("rebirthCombo", "auto", bool(rebirth.USE_REBIRTH_MACHINE))
@@ -16301,6 +16304,231 @@ end
         if not ok then WindUI:ModuleFailed("Stats: "..tostring(err)) end
     end
 
+
+    -- Super Legendaries: keeps the picked ones on the equipped team. The picks are a priority list
+    -- of passives or pets, stored by name so they work on every synced account.
+    do
+        local ok,err=pcall(function()
+            local storage=game:GetService("ReplicatedStorage")
+            local Profile=require(storage.Client.Framework.Services.LocalData)
+            local Stats=require(storage.Shared.Utils.Stats.StatsUtil)
+            local Enchants=require(storage.Shared.Data.Enchants)
+            local PetData=require(storage.Shared.Data.Pets)
+            local event=storage.Shared.Framework.Network.Remote.RemoteEvent
+            local settings=getgenv().HubSettings
+            settings.superTeam=type(settings.superTeam)=="table" and settings.superTeam or {}
+            local config=settings.superTeam
+            local NONE,ANY,PET,PICKS="None","Any Super Legendary","Pet: ",5
+            local saved,picks=type(config.picks)=="table" and config.picks or {},{}
+            for i=1,PICKS do
+                local name=type(saved[i])=="string" and saved[i]:gsub("%+$","") or NONE
+                picks[i]=name
+            end
+            config.picks=picks
+
+            -- "super-luck" and "super-luck-plus" are one pick; the + version is preferred.
+            local passives,passiveOf={},{}
+            for id,info in pairs(Enchants) do
+                if type(info)=="table" and info.IsSuperOnly then
+                    local name=tostring(info.DisplayName):gsub("%+$","")
+                    passiveOf[id]={Name=name,Plus=tostring(id):sub(-5)=="-plus"}
+                    if not table.find(passives,name) then table.insert(passives,name) end
+                end
+            end
+            table.sort(passives)
+            local function passivesOn(pet)
+                local found={}
+                for _,entry in pairs(type(pet.Enchants)=="table" and pet.Enchants or {}) do
+                    local info=passiveOf[type(entry)=="table" and entry.Id or entry]
+                    if info then found[info.Name]=math.max(found[info.Name] or 0,info.Plus and 2 or 1) end
+                end
+                return found
+            end
+            local function choices()
+                local names,seen={},{}
+                local data=Profile:Get()
+                for _,pet in pairs(type(data)=="table" and type(data.Pets)=="table" and data.Pets or {}) do
+                    if pet.Super==true and not seen[pet.Name] then seen[pet.Name]=true;table.insert(names,PET..pet.Name) end
+                end
+                -- A synced pick this account doesn't own stays selectable.
+                for _,pick in ipairs(picks) do
+                    if pick:sub(1,#PET)==PET and not seen[pick:sub(#PET+1)] then seen[pick:sub(#PET+1)]=true;table.insert(names,pick) end
+                end
+                table.sort(names)
+                local list={NONE,ANY}
+                for _,name in ipairs(passives) do table.insert(list,name) end
+                for _,name in ipairs(names) do table.insert(list,name) end
+                return list
+            end
+
+            -- nil when the pet doesn't fit the pick, otherwise higher is better.
+            local function score(pick,pet,on)
+                local value=0
+                if pick:sub(1,#PET)==PET then
+                    if pet.Name~=pick:sub(#PET+1) then return nil end
+                elseif pick~=ANY then
+                    if not on[pick] then return nil end
+                    value=on[pick]*1000
+                end
+                -- Two picks on one pet is best; "Any" leaves pets that fit another pick alone.
+                for _,other in ipairs(picks) do if other~=pick and on[other] then value+=on[other]*(pick==ANY and -50 or 50) end end
+                for _,level in pairs(on) do value+=level*10 end
+                return value+(pet.XL and 4 or 0)+(pet.Mythic and 2 or 0)+(pet.Shiny and 1 or 0)
+            end
+            -- The pets to have on: one per pick, best first, up to the Super limit. Stacked copies count.
+            local function choose(data,worn,limit)
+                local pool,wanted,missing={},{},{}
+                for _,pet in pairs(data.Pets) do
+                    if pet.Super==true then
+                        table.insert(pool,{Id=pet.Id,Pet=pet,On=passivesOn(pet),Left=tonumber(pet.Amount) or 1,Worn=worn[pet.Id] or 0})
+                    end
+                end
+                for _,pick in ipairs(picks) do
+                    if #wanted>=limit then break end
+                    if pick~=NONE then
+                        local best,bestScore
+                        for _,entry in ipairs(pool) do
+                            local value=entry.Left>0 and score(pick,entry.Pet,entry.On)
+                            if value then
+                                -- Equal pets: keep the one already on.
+                                value+=entry.Worn>0 and 0.5 or 0
+                                if not best or value>bestScore or (value==bestScore and entry.Id<best.Id) then best,bestScore=entry,value end
+                            end
+                        end
+                        if best then best.Left-=1;best.Worn-=1;table.insert(wanted,best.Id)
+                        else table.insert(missing,pick) end
+                    end
+                end
+                return wanted,missing
+            end
+
+            local ORDER={Common=1,Unique=2,Rare=3,Epic=4,Legendary=5,Secret=6}
+            local function worth(pet)
+                local info=PetData[pet.Name]
+                local rank=not info and 10 or info.Void and 9 or info.Infinity and 8 or info.Celestial and 7 or ORDER[info.Rarity] or 10
+                return rank*100+(pet.XL and 40 or 0)+(pet.Mythic and 20 or 0)+(pet.Shiny and 10 or 0)
+                    +#(type(pet.Enchants)=="table" and pet.Enchants or {})
+            end
+            local function read()
+                local data=Profile:Get()
+                local team=type(data)=="table" and type(data.Pets)=="table" and type(data.Teams)=="table" and data.Teams[data.TeamEquipped]
+                if type(team)~="table" or type(team.Pets)~="table" then return nil end
+                local byId,worn,supers={},{},0
+                for _,pet in pairs(data.Pets) do byId[pet.Id]=pet end
+                for _,id in ipairs(team.Pets) do
+                    worn[id]=(worn[id] or 0)+1
+                    if byId[id] and byId[id].Super==true then supers+=1 end
+                end
+                return {Data=data,Index=data.TeamEquipped,Name=tostring(team.Name),Pets=team.Pets,ById=byId,Worn=worn,Supers=supers}
+            end
+            -- One equip or unequip, confirmed. Stops if the team was switched meanwhile.
+            local function change(now,action,id)
+                local fresh=read()
+                if not fresh or fresh.Index~=now.Index or runtime.Active==false then return false end
+                local before=fresh.Worn[id] or 0
+                event:FireServer(action,id)
+                local started=os.clock()
+                repeat
+                    task.wait(0.1)
+                    fresh=read()
+                    if not fresh or fresh.Index~=now.Index then return false end
+                    if (fresh.Worn[id] or 0)~=before then return true end
+                until os.clock()-started>3
+                return false
+            end
+            local function step(now,limit,room,wanted)
+                local keep,add={},{}
+                for _,id in ipairs(wanted) do keep[id]=(keep[id] or 0)+1 end
+                local spare,normal={},{}
+                local left=table.clone(keep)
+                for _,id in ipairs(now.Pets) do
+                    local pet=now.ById[id]
+                    if (left[id] or 0)>0 then left[id]-=1
+                    elseif pet then table.insert(pet.Super==true and spare or normal,{Id=id,Worth=worth(pet)}) end
+                end
+                for _,id in ipairs(wanted) do if (left[id] or 0)>0 then left[id]-=1;table.insert(add,id) end end
+                if #add==0 then return nil end
+                local function weakest(a,b) if a.Worth~=b.Worth then return a.Worth<b.Worth end;return a.Id<b.Id end
+                table.sort(spare,weakest);table.sort(normal,weakest)
+                -- Room first: other Supers over the Super limit, then the weakest pets on a full team.
+                local supers,total=now.Supers,#now.Pets
+                for _,id in ipairs(add) do
+                    if supers>=limit then
+                        local out=table.remove(spare,1)
+                        if not out or not change(now,"UnequipPet",out.Id) then return false end
+                        supers-=1;total-=1
+                    end
+                    if total>=room then
+                        local out=table.remove(normal,1)
+                        local super=not out
+                        if super then out=table.remove(spare,1) end
+                        if not out or not change(now,"UnequipPet",out.Id) then return false end
+                        total-=1
+                        if super then supers-=1 end
+                    end
+                    if not change(now,"EquipPet",id) then return false end
+                    supers+=1;total+=1
+                end
+                return true
+            end
+
+            local tab=Window:Tab({Title="Pets"})
+            tab:Section({Title="Super Legendaries"})
+            tab:Paragraph({Title="How it works",Desc="Pick passives or pets in order. The best match for each pick is equipped until your Super limit is full (usually 3). Picks past the limit are backups for ones you don't own. Pick the same passive twice to equip two."})
+            local wake=true
+            local dropdowns={}
+            for i=1,PICKS do
+                dropdowns[i]=tab:Dropdown({Title="Super Pick "..i,Values=choices(),Value=picks[i],Callback=function(value)
+                    if type(value)~="string" then return end
+                    picks[i]=value;wake=true;saveHubSettings()
+                end})
+            end
+            tab:Button({Title="Refresh Super Picks",Desc="Re-reads the Super Legendaries you own.",Callback=function()
+                for _,dropdown in ipairs(dropdowns) do dropdown:Refresh(choices()) end
+            end})
+            tab:Toggle({Title="Auto Equip Super Legendaries",Desc="Keeps your picks on the equipped team and swaps in better ones as you hatch them. Paused while farming Holiday Bells.",
+                Value=config.auto==true,Callback=function(value)config.auto=value==true;wake=true;saveHubSettings()end})
+            local status=tab:Paragraph({Title="Super Legendary Status",Desc="Pick your Super Legendaries."})
+            local function setStatus(text) pcall(function() status:SetDesc(text) end) end
+
+            local lastTeam,retryAt=nil,0
+            local function pass()
+                local now=read()
+                if not now then return end
+                local limit=tonumber(Stats:GetMaxSupersEquipped(now.Data)) or 3
+                local room=tonumber(Stats:GetMaxPetsEquipped(now.Data)) or #now.Pets
+                local wanted,missing=choose(now.Data,now.Worn,limit)
+                local on,left=0,table.clone(now.Worn)
+                for _,id in ipairs(wanted) do if (left[id] or 0)>0 then left[id]-=1;on+=1 end end
+                local text=on.." of "..#wanted.." picks equipped  |  "..now.Supers.."/"..limit.." Supers on"
+                if #missing>0 then text..="\nNot owned: "..table.concat(missing,", ") end
+                -- A team that was only just switched to gets one pass to settle.
+                local settled=lastTeam==now.Index
+                lastTeam=now.Index
+                if config.auto~=true then setStatus(text);return end
+                local hub=getgenv().HubSettings
+                local refill=type(hub.christmas)=="table" and hub.christmas.bellRefill==true
+                if now.Name=="Holiday Bells" or (refill and private.Wonderland and private.Wonderland.Refilling()) then setStatus("Paused while farming Holiday Bells.");return end
+                setStatus(text)
+                if not settled or (os.clock()<retryAt and not wake) then return end
+                wake=false
+                local result=step(now,limit,room,wanted)
+                if result then
+                    setStatus("Equipped your picks.")
+                elseif result==false then
+                    retryAt=os.clock()+30
+                    setStatus("The game didn't accept a change; trying again in 30 seconds.")
+                end
+            end
+            task.spawn(function()
+                while runtime.Active~=false do
+                    pcall(pass)
+                    task.wait(3)
+                end
+            end)
+        end)
+        if not ok then WindUI:ModuleFailed("Super Legendaries: "..tostring(err)) end
+    end
 
     -- Rebirth combos: every rebirth machine and altar the game defines (read live from
     -- RebirthMachineUtil.Machines, so new ones appear on their own), its special combos
