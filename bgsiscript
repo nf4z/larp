@@ -1,10 +1,10 @@
 local actualGlobals = (getgenv and getgenv()) or _G
 local prior = rawget(actualGlobals, "_BGSI_TestHub")
-if prior and prior.Revision == 101 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
+if prior and prior.Revision == 102 and prior.UI and prior.UI.Window and prior.UI.ScreenGui and prior.UI.ScreenGui.Parent then
     prior.UI.Window:Open()
     return prior.UI.Window
 end
-if prior and prior.Starting and prior.Revision == 101 then
+if prior and prior.Starting and prior.Revision == 102 then
     warn("[TestHub] Already starting; please wait")
     return
 end
@@ -71,7 +71,7 @@ end)()
 pcall(repairTopbar, actualGlobals._BGSI_TopbarPlus)
 if prior and prior.Unload then prior.Unload()
 elseif prior and prior.UI then pcall(function() prior.UI:Destroy() end) end
-local runtime = {Starting = true, Revision = 101, ScriptVersion = "v190", State = private}
+local runtime = {Starting = true, Revision = 102, ScriptVersion = "v191", State = private}
 -- The rarest real hatches this session (server-confirmed egg hatches only), for the Stats tab and stats panel.
 do
     local session = {Top = {}, Count = 0, StartedAt = os.clock(), Listeners = {}}
@@ -391,7 +391,7 @@ end
                 for key,item in pairs(value) do result[key]=copy(item,seen) end
                 return result
             end
-            local savedSettings=copy(private.HubSettings)
+            local savedSettings=copy(private.SafeOriginal or private.HubSettings)
             local function handoff(target)
                 actualGlobals._BGSI_UpdateSettings={revision=target,settings=copy(savedSettings)}
             end
@@ -598,6 +598,7 @@ end)
 -- // Settings \\ --
 local settingsFile = "qtrzip_settings.json"
 local function saveHubSettings()
+    if private.SafeMode then return end -- the real settings are kept for when Safe Mode is off
     pcall(function()
         writefile(settingsFile, HttpService:JSONEncode(getgenv().HubSettings))
     end)
@@ -619,13 +620,79 @@ local function loadHubSettings()
 end
 loadHubSettings()
 
+-- // Safe Mode \\ --
+-- Pauses every automation on this account: the hub reloads with only its display, webhook and
+-- update settings. The real settings are left alone and come back when it's turned off. It is kept
+-- per account (all accounts share the settings file) and lasts through rejoins.
+local safeFile = "QtrzipSafe_" .. tostring(Players.LocalPlayer.UserId) .. ".txt"
+local function safeSettings(settings)
+    local safe = {effects = {lowestQuality = false}}
+    for _, key in ipairs({"intro", "webhook", "activity", "updates", "fleet"}) do safe[key] = settings[key] end
+    return safe
+end
+do
+    local safe = actualGlobals._BGSI_SafeMode
+    if safe == nil then
+        local ok, text = pcall(function() return readfile(safeFile) end)
+        safe = ok and text == "on"
+    end
+    if safe == true then
+        private.SafeMode, private.SafeOriginal = true, getgenv().HubSettings
+        getgenv().HubSettings = safeSettings(private.SafeOriginal)
+        print("[@qtrzip] Safe Mode is on: all automation is paused")
+    end
+end
+-- This release's source, for reloading the hub.
+function private.HubSource(sourceFile)
+    local function usable(text)
+        if type(text) ~= "string" or #text < 10000 then return nil end
+        if tonumber(text:match('Revision = (%d+), ScriptVersion = "v%d+"')) ~= runtime.Revision then return nil end
+        return originalLoadstring(text, "@qtrzip/fleet-reload")
+    end
+    local good, text = pcall(function() return isfile(sourceFile) and readfile(sourceFile) end)
+    local chunk = good and usable(text)
+    if chunk then return chunk end
+    good, text = pcall(function()
+        return game:HttpGet("https://raw.githubusercontent.com/nf4z/larp/main/releases/bgsiscript/"
+            .. runtime.ScriptVersion .. "-r" .. runtime.Revision .. ".lua", true)
+    end)
+    chunk = good and usable(text)
+    if chunk then pcall(writefile, sourceFile, text) end
+    return chunk
+end
+local safeBusy = false
+function private.SetSafeMode(on)
+    if safeBusy or runtime.UpdateQueued or on == (private.SafeMode == true) then return false end
+    safeBusy = true
+    local chunk = private.HubSource("QtrzipFleet_source.lua")
+    if not chunk then
+        safeBusy = false
+        warn("[@qtrzip] Safe Mode: couldn't load the hub to restart it, try again")
+        return false
+    end
+    if runtime.UpdateQueued then safeBusy = false; return false end
+    runtime.UpdateQueued = true
+    local settings = private.SafeOriginal or getgenv().HubSettings
+    pcall(function() writefile(safeFile, on and "on" or "off") end)
+    actualGlobals._BGSI_SafeMode = on
+    -- The original scheduler: unloading cancels the hub's own threads.
+    realTask.defer(function()
+        runtime.Unload()
+        actualGlobals._BGSI_UpdateSettings = {revision = runtime.Revision, settings = settings}
+        local ok, reason = pcall(chunk)
+        actualGlobals._BGSI_UpdateSettings = nil
+        if not ok then warn("[@qtrzip] Safe Mode restart failed, run the script again: " .. tostring(reason)) end
+    end)
+    return true
+end
+
 -- // getgenv().bgsiSettings config \\ --
 -- Optional executor-side config set before the loadstring. Recognised keys override the
 -- saved qtrzip_settings.json values for this run (before any tab or worker reads them);
 -- keys this script has no feature for are ignored. Changing a toggle in the UI still saves.
 local function applyBgsiSettings()
     local cfg = rawget(actualGlobals, "bgsiSettings")
-    if type(cfg) ~= "table" then return end
+    if type(cfg) ~= "table" or private.SafeMode then return end
     local hub = getgenv().HubSettings
     local function section(name)
         if type(hub[name]) ~= "table" then hub[name] = {} end
@@ -687,6 +754,7 @@ local function applyBgsiSettings()
 
     -- Quests
     set("quest", "autoSeason", bool(quest.DO_SEASON_PASS_DAILY) or bool(quest.DO_SEASON_PASS_HOURLY))
+    set("quest", "skipTicketPearl", bool(quest.SKIP_TICKET_PEARL_QUESTS))
     set("quest", "autoClaimSeason", bool(quest.CLAIM_SEASON_PASS))
     set("quest", "autoGlobal", bool(quest.DO_GLOBALINCENTIVE_HOURLY))
     set("quest", "autoClaimIncentive", bool(misc.CLAIM_GLOBALINCENTIVE))
@@ -769,6 +837,7 @@ local function applyBgsiSettings()
     set("christmas", "passReset", bool(christmas.RESTART_CHRISTMAS_PASS))
     set("christmas", "rain", bool(christmas.CHRISTMAS_PRESENT_RAIN))
     set("christmas", "chest", bool(christmas.CLAIM_PEPPERMINT_CHEST))
+    set("christmas", "chest", bool(christmas.CLAIM_CHRISTMAS_CHESTS))
     set("christmas", "upgrades", bool(christmas.AUTO_CHRISTMAS_UPGRADES))
     set("christmas", "eggPotions", bool(christmas.AUTO_COAL_GIFTBAG))
     set("christmas", "bellRefill", bool(christmas.REFILL_HOLIDAY_BELLS))
@@ -3506,6 +3575,12 @@ local player = Players.LocalPlayer
 
 -- Intro skip runs from startup (see "Intro skip" near the top); this only toggles it.
 local introSettings = private.IntroSettings or getgenv().HubSettings.intro or {enabled = true}
+InfoTab:Toggle({
+    Title = "Safe Mode",
+    Desc = "Pauses all automation on this account. Your setup comes back when it's off. Changes made meanwhile aren't saved",
+    Value = private.SafeMode == true,
+    Callback = function(on) task.spawn(private.SetSafeMode, on == true) end,
+})
 InfoTab:Toggle({
     Title = "Skip Intro",
     Desc = "Automatically press the game's intro or loading-screen continue button.",
@@ -13373,6 +13448,12 @@ local function getActiveQuests(filter)
         if value == "" or value:lower() == "coming soon" then return nil end
         return value
     end
+    -- Skipped quests are left out here, which also ends one that is being worked on.
+    local function skipped(task)
+        if questSettings.skipTicketPearl ~= true or task.Type ~= "Collect" then return false end
+        local currency = tostring(task.Currency or (type(task.Item) == "table" and task.Item.Currency) or ""):lower()
+        return currency:find("ticket", 1, true) ~= nil or currency:find("pearl", 1, true) ~= nil
+    end
     local quests = {}
     if data and data.Quests then
         for _, quest in pairs(data.Quests) do
@@ -13380,7 +13461,7 @@ local function getActiveQuests(filter)
                 local name = quest.Id or ""
                 if name:find(filter) and (filter:find("bubble") or not name:find("bubble")) then
                     local task = quest.Tasks and quest.Tasks[1]
-                    if task then
+                    if task and not skipped(task) then
                         table.insert(quests, {
                             id = quest.Id,
                             type = task.Type,
@@ -13961,6 +14042,17 @@ QuestTab:Input({
             getgenv().HubSettings.quest = questSettings
             saveHubSettings()
         end
+    end,
+})
+
+QuestTab:Toggle({
+    Title = "Skip Ticket and Pearl Quests",
+    Desc = "Season, Christmas Pass and Global quests that collect Tickets or Pearls are left alone",
+    Value = questSettings.skipTicketPearl == true,
+    Callback = function(v)
+        questSettings.skipTicketPearl = v == true
+        getgenv().HubSettings.quest = questSettings
+        saveHubSettings()
     end,
 })
 
@@ -16459,7 +16551,7 @@ end
             -- Icons are the game's own: Christmas milestone, Gifts currency, Christmas Luck upgrade.
             toggle("Auto House Gifts","Visits every cabin and gives gifts the moment each one is ready.","gifts","rbxassetid://135230153857529")
             toggle("Auto Collect Present Rain","Grabs every falling giftbox during present rain.","rain","rbxassetid://127782367173766")
-            toggle("Auto Christmas Chests","Opens the Peppermint Chest and the Holiday Chest whenever they're ready.","chest","rbxassetid://135230153857529")
+            toggle("Auto Christmas Chests","Opens the Peppermint, Icy and Holiday Chests whenever they're ready.","chest","rbxassetid://135230153857529")
             toggle("Auto Christmas Upgrades","Buys Luck, Secret Luck and Infinity Luck upgrades with Gifts.","upgrades","rbxassetid://91505452244019")
             tab:Section({Title="Christmas Wonderland"})
             toggle("Auto Coal / Giftbag","Keeps Coal running on the Naughty Egg and Giftbag on the Nice Egg while you hatch them.","eggPotions","rbxassetid://115084184606522")
@@ -16714,7 +16806,7 @@ end
                         if type(data)~="table" then return end
                         if config.rain then presentRain() end
                         if config.gifts then houseGifts() end
-                        if config.chest then chest(data,"Peppermint Chest");chest(data,"Holiday Chest") end
+                        if config.chest then for _,name in ipairs({"Peppermint Chest","Icy Chest","Holiday Chest"}) do chest(data,name) end end
                         if config.upgrades then upgrades(data) end
                         wonderland()
                     end)
@@ -17859,23 +17951,7 @@ end
             local statusRow, handoverDropdown, leaderTab
 
             -- The hub source for a reload: one account downloads it, the rest read the copy.
-            local function hubSource()
-                local function usable(text)
-                    if type(text) ~= "string" or #text < 10000 then return nil end
-                    if tonumber(text:match('Revision = (%d+), ScriptVersion = "v%d+"')) ~= runtime.Revision then return nil end
-                    return originalLoadstring(text, "@qtrzip/fleet-reload")
-                end
-                local good, text = pcall(function() return isfile(SOURCE_FILE) and readfile(SOURCE_FILE) end)
-                local chunk = good and usable(text)
-                if chunk then return chunk end
-                good, text = pcall(function()
-                    return game:HttpGet("https://raw.githubusercontent.com/nf4z/larp/main/releases/bgsiscript/"
-                        .. runtime.ScriptVersion .. "-r" .. runtime.Revision .. ".lua", true)
-                end)
-                chunk = good and usable(text)
-                if chunk then pcall(writefile, SOURCE_FILE, text) end
-                return chunk
-            end
+            local function hubSource() return private.HubSource(SOURCE_FILE) end
 
             local fleet = (function()
 -- Fleet election and settings sync over shared workspace files. No Roblox calls: everything
@@ -18078,10 +18154,11 @@ end
                     if not good or type(list) ~= "table" or #list == 0 then good, list = pcall(listfiles, ".") end
                     return good and type(list) == "table" and list or nil
                 end,
-                Follow = function() return options.follow end,
+                Follow = function() return options.follow and not private.SafeMode end,
                 AutoPush = function() return options.autoPush end,
                 Settings = function()
-                    if type(private.HubSettings) ~= "table" then return nil end
+                    -- In Safe Mode nothing is sent: it only pauses this account.
+                    if type(private.HubSettings) ~= "table" or private.SafeMode then return nil end
                     local copy = {}
                     for key, value in pairs(private.HubSettings) do
                         if not SKIP_KEYS[key] then copy[key] = value end
