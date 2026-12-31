@@ -95,7 +95,7 @@ local activeStates = (getgenv and getgenv()) or {}
 activeStates.BGSI_Lite_LegacyPickupLoopWarning=activeStates.BGSI_Lite_ScriptVersion~=nil
 	and activeStates.BGSI_Lite_PickupLoopLifecycleVersion~=1
 activeStates.BGSI_Lite_PickupLoopLifecycleVersion=1
-activeStates.BGSI_Lite_ScriptVersion = "2026.12.30.1"
+activeStates.BGSI_Lite_ScriptVersion = "2026.12.30.2"
 -- Choice lists shared by the in-game controls.
 activeStates.BGSI_Lite_ObbyDifficultyOptions = { "Easy", "Medium", "Hard" }
 activeStates.BGSI_Lite_PriorityEventOptions = {
@@ -130,6 +130,14 @@ do
 -- sentence saying what changed for the player - keep the description under about
 -- 120 characters, and leave the reasoning and implementation detail to the commit.
 activeStates.BGSI_Lite_ReleaseHistory = {
+	{
+		version = "2026.12.30.2",
+		releasedAt = "December 30, 2026",
+		notes = {
+			{ title = "Boss fights keep going", description = "Fixed Auto Start stopping after the first fight.", icon = "bug" },
+			{ title = "Boss webhook", description = "Paste a webhook URL in the Boss tab for a card after every fight, plus one for each boss pet.", icon = "webhook" },
+		},
+	},
 	{
 		version = "2026.12.30.1",
 		releasedAt = "December 30, 2026",
@@ -3444,6 +3452,9 @@ local defaultConfig = {
 	bossStepDown = true,
 	bossMoveMode = "Teleport",
 	bossWaitForUpgrades = true,
+	bossWebhook = "",
+	bossWins = 0,
+	bossLosses = 0,
 	bossGemReserve = 0,
 	bossSuperTickets = false,
 	bossSuperElixir = true,
@@ -10063,6 +10074,7 @@ do
 --
 -- env: storage (ReplicatedStorage), config (table of boss* settings), save(), data() -> profile|nil,
 --      root() -> living HumanoidRootPart|nil, alive(), paused(), hold(on), inArena() -> arena|nil,
+--      player (name), request (executor http, optional), encode(t), decode(s),
 --      ui = { section(title), status(title) -> set(text), toggle(key, title, desc, default),
 --             dropdown(key, title, desc, values, default), input(key, title, desc, placeholder, parse) }
 local function BossFeature(env)
@@ -10127,6 +10139,11 @@ local function BossFeature(env)
 	ui.section("Boss Track")
 	ui.toggle("bossAutoTrack", "Auto Claim Boss Track", "Claims each level as soon as you can afford it (75 = Twilight Shard).", false)
 	ui.toggle("bossTrackAfterUpgrades", "Upgrades Before Track", "While Auto Buy Upgrades is on, upgrades are maxed first.", true)
+	ui.section("Boss Webhook")
+	ui.input("bossWebhook", "Webhook URL", "Sends a card after every fight, and another when you get a boss pet. Leave empty for off.", "Paste webhook URL", function(v)
+		local url = (tostring(v or ""):gsub("%s", ""))
+		return (url:match("^https://[%w%.]*discord%.com/api/webhooks/") or url:match("^https://discordapp%.com/api/webhooks/")) and url or ""
+	end)
 	if not GAME or not Remote then return end
 
 	-- ===== the fight (lib/combat.luau) =====
@@ -10190,11 +10207,15 @@ local function BossFeature(env)
 			startsAt = startsAt or now(), finishAt = finishAt or now() + 240,
 			bossHp = hp or (d and d.BossHealth) or 0, playerHp = 100,
 			zones = {}, attacks = {}, seq = 0, clicks = 0, over = false, ready = false, replan = true,
+			bossMax = hp or (d and d.BossHealth) or 0, hits = 0, zonesSeen = 0, attacksSeen = 0, jumps = 0, placed = 0, fightTime = 0, inZoneTime = 0,
 		}
 		log(("fight on · %s"):format(diff or "difficulty unknown"))
 	end
-	-- a fight already running when the script starts: rebuilt from the arena in Workspace
+	-- a fight already running when the script starts: rebuilt from the arena in Workspace.
+	-- The arena stays for a moment after a result, so it is not read as a new fight then.
+	local endedAt = -math.huge
 	local function adopt()
+		if os.clock() - endedAt < 8 then return false end
 		local arena = env.inArena()
 		if not arena then return false end
 		local spawn = arena:FindFirstChild("BossSpawn")
@@ -10233,6 +10254,7 @@ local function BossFeature(env)
 		if fromId and F.zones[fromId] then F.zones[fromId].goneAt = z.landAt end
 		F.zones[id] = z
 		F.ready = true
+		F.zonesSeen += 1
 		for k, old in F.zones do if (old.goneAt or math.huge) < t - 2 or old.fadeAt < t - 2 then F.zones[k] = nil end end
 	end
 	function handlers.BossAttack(list)
@@ -10281,12 +10303,16 @@ local function BossFeature(env)
 				if not dup then table.insert(attacks, old) end
 			end
 		end
+		F.attacksSeen += #list
 		F.attacks = attacks
 		F.ready, F.replan = true, true
 	end
 	function handlers.BossAttackResolved(id, hp)
 		if not F then return end
-		if type(hp) == "number" then F.playerHp = hp end
+		if type(hp) == "number" then
+			if hp < F.playerHp then F.hits += 1 end
+			F.playerHp = hp
+		end
 		for i = #F.attacks, 1, -1 do if F.attacks[i].id == id then table.remove(F.attacks, i) end end
 	end
 	function handlers.BossHealth(hp, seq)
@@ -10296,10 +10322,138 @@ local function BossFeature(env)
 		if F.bossHp <= 0 then F.over = true end
 	end
 	local timeouts, results, lastResult = {}, { won = 0, lost = 0 }, nil
+
+	-- ===== Discord cards (Components V2) =====
+	local CURRENCY = { BossTokens = "Boss Helmet", IceCrystal = "Ice Crystals", ShadowShard = "Shadow Shard" }
+	local ROMAN = { "I", "II", "III", "IV", "V", "VI", "VII" }
+	-- the boss's pets: pictures per variant (Normal, Shiny, Mythic, Mythic Shiny)
+	local PETS = {
+		["Glacier Guardian"] = { rarity = "Infinity Secret", odds = "1 in 24,150 per drop", color = 0x3DD6FF,
+			img = { 97593180981236, 78060486120349, 81442619112309, 116794312542313 } },
+		["Silent Knight"] = { rarity = "Celestial Secret", odds = "1 in 12,880 per drop", color = 0xFF3DA5,
+			img = { 98886487725535, 106598528393516, 84574261378840, 86089755987007 } },
+		["Twilight Shard"] = { rarity = "Secret", odds = "Boss Track level 75", color = 0xFF3DA5,
+			img = { 107455177531743, 94622570761256 } },
+	}
+	local function commas(n)
+		local s = tostring(math.floor(tonumber(n) or 0))
+		repeat local k; s, k = s:gsub("^(-?%d+)(%d%d%d)", "%1,%2") until k == 0
+		return s
+	end
+	local function webhookUrl()
+		local u = Config.bossWebhook
+		return type(u) == "string" and u ~= "" and env.request and env.encode and u or nil
+	end
+	local sendQueue, sending = {}, false
+	-- one card at a time; waits out Discord's rate limit. The URL is never printed.
+	local function post(color, components)
+		local url = webhookUrl()
+		if not url then return end
+		table.insert(sendQueue, { url = url, color = color, components = components })
+		if sending then return end
+		sending = true
+		task.spawn(function()
+			while #sendQueue > 0 do
+				local c = table.remove(sendQueue, 1)
+				local status = 0
+				for attempt = 1, 4 do
+					local ok, res = pcall(env.request, {
+						Url = c.url .. (c.url:find("?", 1, true) and "&" or "?") .. "with_components=true",
+						Method = "POST", Headers = { ["Content-Type"] = "application/json" },
+						Body = env.encode({ flags = 32768, allowed_mentions = { parse = {} },
+							components = { { type = 17, accent_color = c.color, components = c.components } } }),
+					})
+					status = ok and type(res) == "table" and tonumber(res.StatusCode or res.Status) or 0
+					if (status >= 200 and status < 300) or (status >= 400 and status < 500 and status ~= 429) then break end
+					task.wait(status == 429 and 5 or 2 * attempt)
+				end
+				if status < 200 or status >= 300 then log("webhook not sent (HTTP " .. status .. ")") end
+				task.wait(1.2)
+			end
+			sending = false
+		end)
+	end
+	local thumbs = {}
+	local function thumb(assetId)
+		if thumbs[assetId] then return thumbs[assetId] end
+		if not env.request or not env.decode then return nil end
+		for _, host in { "thumbnails.roblox.com", "thumbnails.roproxy.com" } do
+			local ok, res = pcall(env.request, { Method = "GET",
+				Url = ("https://%s/v1/assets?assetIds=%.0f&size=420x420&format=Png&isCircular=false"):format(host, assetId) })
+			if ok and type(res) == "table" then
+				local good, d = pcall(env.decode, res.Body)
+				local first = good and type(d) == "table" and type(d.data) == "table" and d.data[1]
+				if first and first.state == "Completed" and first.imageUrl then
+					thumbs[assetId] = first.imageUrl
+					return first.imageUrl
+				end
+			end
+		end
+		return nil
+	end
+	local function petCard(it, from)
+		if not webhookUrl() then return end
+		task.spawn(function()
+			local name = tostring(it.Name)
+			local info = PETS[name]
+			local variant = (it.XL and "XL " or "") .. (it.Shiny and "Shiny " or "") .. (it.Mythic and "Mythic " or "")
+			local text = ("# %s got %s%s!\nRarity: **%s**\nVariant: **%s**\nFrom: **%s**%s"):format(env.player, variant, name,
+				info and info.rarity or "?", variant == "" and "Normal" or variant:sub(1, -2), from,
+				info and ("\nOdds: " .. info.odds) or "")
+			local image
+			if info then
+				local i = (it.Shiny and it.Mythic) and 4 or it.Mythic and 3 or it.Shiny and 2 or 1
+				image = thumb(info.img[i] or info.img[1])
+			end
+			local body = image and { type = 9, components = { { type = 10, content = text } }, accessory = { type = 11, media = { url = image } } }
+				or { type = 10, content = text }
+			post(info and info.color or 0xFF3DA5, { body, { type = 14, divider = true, spacing = 1 },
+				{ type = 10, content = ("-# <t:%d:F>"):format(os.time()) } })
+		end)
+	end
+	local function rewardLine(rewards)
+		local order, counts = {}, {}
+		for _, it in rewards do
+			local name = tostring(it.Name or it.Currency)
+			if it.Type == "Currency" then local c = tostring(it.Currency or it.Name); name = CURRENCY[c] or c
+			elseif it.Type == "Potion" and tonumber(it.Level) then name = name .. " " .. (ROMAN[tonumber(it.Level)] or it.Level) end
+			if not counts[name] then counts[name] = 0; table.insert(order, name) end
+			counts[name] += tonumber(it.Amount) or 1
+		end
+		table.sort(order, function(a, b) if counts[a] ~= counts[b] then return counts[a] > counts[b] end return a < b end)
+		local parts = {}
+		for _, name in order do table.insert(parts, ("x%s %s"):format(commas(counts[name]), name)) end
+		return #parts > 0 and table.concat(parts, ", ") or "nothing"
+	end
+	-- the fight card, then one card per pet
+	local function report(f, win, rewards)
+		if not webhookUrl() then return end
+		local took = math.max(0, math.floor(now() - f.startsAt))
+		local head = ("**%s** %s the %s · **%s**\n%d:%02d · %s clicks · hit %d× · boss %s/%s\n%d zones · %d attacks · in a zone %d%% · moved in %d× · %d jumps\nRewards: %s"):format(
+			env.player, win and "beat" or "lost to", NAME, f.difficulty or "?", took // 60, took % 60, commas(f.clicks), f.hits,
+			commas(math.max(f.bossHp, 0)), commas(f.bossMax), f.zonesSeen, f.attacksSeen,
+			f.fightTime > 0 and math.floor(f.inZoneTime / f.fightTime * 100) or 0, f.placed, f.jumps, rewardLine(rewards))
+		local won, lost = Config.bossWins or 0, Config.bossLosses or 0
+		task.spawn(function()
+			task.wait(1) -- the helmets from this fight reach the data a moment later
+			local d = data()
+			local foot = { ("%s won · %s lost"):format(commas(won), commas(lost)) }
+			if d then
+				table.insert(foot, commas(d.BossTokens) .. " Boss Helmets")
+				for _, name in ORDERS["Damage first"] do
+					local u = UPGRADES and UPGRADES[name]
+					if u then table.insert(foot, ("%s %d/%d"):format(u.Name or name, (d.GlacierBossUpgrades or {})[name] or 0, #(u.Upgrades or {}))) end
+				end
+			end
+			post(win and 0x57F287 or 0xED4245, { { type = 10, content = head .. "\n-# " .. table.concat(foot, " · ") } })
+			for _, it in rewards do if it.Type == "Pet" then petCard(it, ("%s (%s)"):format(NAME, f.difficulty or "?")) end end
+		end)
+	end
 	function handlers.FinishMinigame(result, rewards)
 		local f = F
 		F = nil
 		if not f then return end
+		endedAt = os.clock()
 		local d = f.difficulty
 		if result == "Win" then
 			results.won += 1
@@ -10313,6 +10467,12 @@ local function BossFeature(env)
 			if d then timeouts[d] = (timeouts[d] or 0) + 1 end
 		end
 		lastResult = { win = result == "Win", difficulty = d }
+		local key = result == "Win" and "bossWins" or "bossLosses"
+		Config[key] = (tonumber(Config[key]) or 0) + 1
+		env.save()
+		local items = {}
+		for _, it in type(rewards) == "table" and rewards or {} do if type(it) == "table" then table.insert(items, it) end end
+		report(f, result == "Win", items)
 		local got = {}
 		for _, it in type(rewards) == "table" and rewards or {} do
 			if type(it) == "table" then table.insert(got, ("%sx%s %s"):format(it.Type == "Pet" and "PET " or "", tostring(it.Amount or 1), tostring(it.Name or it.Currency))) end
@@ -10566,6 +10726,7 @@ local function BossFeature(env)
 			end
 		end
 	end)
+	adopt()
 	task.spawn(function() -- the brain
 		local lastPlan, lastStep, lastHold = 0, os.clock(), 0
 		local cur -- where we put the character (the reported position can lag)
@@ -10574,7 +10735,7 @@ local function BossFeature(env)
 			local c = os.clock()
 			local dt = math.min(c - lastStep, 0.1)
 			lastStep = c
-			if not F and fighting() and not blocked() then adopt() end
+			if F and now() > F.finishAt + 10 then F = nil end
 			local f = F
 			local r = active() and env.root()
 			if r then
@@ -10586,8 +10747,13 @@ local function BossFeature(env)
 				if flatDist(pos, f.centre) > BOSS.ZoneAreaRadius + 20 or math.abs(pos.Y - standY) > 15 then
 					pos = V(f.centre.X, standY, f.centre.Z - 70)
 					place(pos)
+					f.placed += 1
 				end
 				cur = pos
+				if now() >= f.startsAt then
+					f.fightTime += dt
+					if zoneAt(pos, now()) then f.inZoneTime += dt end
+				end
 				table.insert(hist, { t = now(), p = pos })
 				if #hist > 200 then table.remove(hist, 1) end
 				if f.replan or c - lastPlan >= (#f.attacks > 0 and CFG.PlanEvery or teleportMode() and 0.2 or 0.3) then
@@ -10600,7 +10766,7 @@ local function BossFeature(env)
 				if target then
 					local d = flatDist(pos, target)
 					if teleportMode() then
-						if d > 0.5 then cur = V(target.X, standY, target.Z); place(cur) end
+						if d > 0.5 then cur = V(target.X, standY, target.Z); place(cur); f.jumps += 1 end
 					elseif d > 0.3 then
 						local dir = unit(flat(target - pos))
 						local step = math.min(d, BOSS.WalkSpeed * dt)
@@ -10713,6 +10879,7 @@ local function BossFeature(env)
 				return
 			end
 			local reward = lvl.Reward or {}
+			if reward.Type == "Pet" then petCard(reward, "Boss Track") end
 			log(("Boss Track level %d claimed · %s"):format(p + 1, tostring(reward.Name or reward.Currency or "reward")))
 			task.wait(0.3)
 		end
@@ -10852,7 +11019,7 @@ local function BossFeature(env)
 		while env.alive() do
 			task.wait(1)
 			pcall(updateStatus)
-			if blocked() or F or env.inArena() then continue end
+			if blocked() or F then continue end
 			hold(false)
 			local ok, err = pcall(function()
 				buyUpgrades()
@@ -10882,11 +11049,15 @@ end
 			Callback = function(v) store(key, type(v) == "string" and v or default) end })
 	end
 	function ui.input(key, title, desc, placeholder, parse)
-		bossTab:AddInput(key, { Title = title, Description = desc, Default = tostring(initial(key, placeholder)), Placeholder = placeholder,
+		bossTab:AddInput(key, { Title = title, Description = desc, Default = tostring(initial(key, parse(placeholder))), Placeholder = placeholder,
 			Callback = function(v) store(key, parse(v)) end })
 	end
 	BossFeature({
 		storage = ReplicatedStorage, config = Config, ui = ui,
+		save = saveConfig, player = LocalPlayer.Name,
+		request = (syn and syn.request) or http_request or request or (http and http.request),
+		encode = function(t) return HttpService:JSONEncode(t) end,
+		decode = function(s) return HttpService:JSONDecode(s) end,
 		data = function() return profileStore and profileStore:IsReady() and profileStore:Get() or nil end,
 		root = function()
 			local c = LocalPlayer.Character
