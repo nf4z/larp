@@ -1,14 +1,14 @@
 {
-  "version": "2026.12.30.2",
+  "version": "2026.12.30.3",
   "modules": {
     "core": {
-      "path": "modules/core/50a3c8a5c1f2601d9963.lua",
+      "path": "modules/core/05e007a51baf59428082.lua",
       "bytes": 492133,
       "blocks": 22
     },
     "changelog": {
-      "path": "modules/changelog/cf17e9ea1895ea48d689.lua",
-      "bytes": 95094,
+      "path": "modules/changelog/ad2f88504d8282de4cc5.lua",
+      "bytes": 95349,
       "blocks": 1
     },
     "main": {
@@ -92,8 +92,8 @@
       "blocks": 2
     },
     "boss": {
-      "path": "modules/boss/e664a34a447db63696a3.lua",
-      "bytes": 43652,
+      "path": "modules/boss/dfa255bf86d5571c487a.lua",
+      "bytes": 44422,
       "blocks": 1
     },
     "fishing": {

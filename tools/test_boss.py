@@ -154,6 +154,13 @@ do
 	end
 	run(clock + 10)
 	assert(starts() == 3, "no third fight")
+	-- dropped as it opens: a card with the reason
+	handlers.StartMinigame({ Name = "Glacier Guardian", Difficulty = "Demon", Boss = { Origin = V(0, 0, 0), StartsAt = 1000 + clock }, FinishAt = 1200 + clock })
+	handlers.FinishMinigame("Lose", {}, true)
+	run(clock + 10)
+	local dropped = table.remove(posts).components[1].components[1].content
+	assert(dropped:find("was dropped from") and dropped:find("died true") and dropped:find("2 won %· 0 lost"), dropped)
+	print(dropped)
 	assert(#posts == 4, "expected 4 cards, got " .. #posts)
 	print(posts[1].components[1].components[1].content)
 	print(posts[2].components[1].components[1].components[1].content)

@@ -136,7 +136,7 @@ local function BossFeature(env)
 			outer = math.min(CFG.OuterRadius, BOSS.ZoneAreaRadius - 3),
 			startsAt = startsAt or now(), finishAt = finishAt or now() + 240,
 			bossHp = hp or (d and d.BossHealth) or 0, playerHp = 100,
-			zones = {}, attacks = {}, seq = 0, clicks = 0, over = false, ready = false, replan = true,
+			zones = {}, attacks = {}, seq = 0, clicks = 0, over = false, ready = false, replan = true, gotAt = os.clock(),
 			bossMax = hp or (d and d.BossHealth) or 0, hits = 0, zonesSeen = 0, attacksSeen = 0, jumps = 0, placed = 0, fightTime = 0, inZoneTime = 0,
 		}
 		log(("fight on · %s"):format(diff or "difficulty unknown"))
@@ -356,13 +356,14 @@ local function BossFeature(env)
 		return #parts > 0 and table.concat(parts, ", ") or "nothing"
 	end
 	-- the fight card, then one card per pet
-	local function report(f, win, rewards)
+	local function report(f, win, rewards, early)
 		if not webhookUrl() then return end
 		local took = math.max(0, math.floor(now() - f.startsAt))
 		local head = ("**%s** %s the %s · **%s**\n%d:%02d · %s clicks · hit %d× · boss %s/%s\n%d zones · %d attacks · in a zone %d%% · moved in %d× · %d jumps\nRewards: %s"):format(
-			env.player, win and "beat" or "lost to", NAME, f.difficulty or "?", took // 60, took % 60, commas(f.clicks), f.hits,
+			env.player, win and "beat" or early and "was dropped from" or "lost to", NAME, f.difficulty or "?", took // 60, took % 60, commas(f.clicks), f.hits,
 			commas(math.max(f.bossHp, 0)), commas(f.bossMax), f.zonesSeen, f.attacksSeen,
 			f.fightTime > 0 and math.floor(f.inZoneTime / f.fightTime * 100) or 0, f.placed, f.jumps, rewardLine(rewards))
+		if early then head = head .. "\nEnded before any attack: " .. early end
 		local won, lost = Config.bossWins or 0, Config.bossLosses or 0
 		task.spawn(function()
 			task.wait(1) -- the helmets from this fight reach the data a moment later
@@ -379,13 +380,23 @@ local function BossFeature(env)
 			for _, it in rewards do if it.Type == "Pet" then petCard(it, ("%s (%s)"):format(NAME, f.difficulty or "?")) end end
 		end)
 	end
-	function handlers.FinishMinigame(result, rewards)
+	function handlers.FinishMinigame(result, rewards, died)
 		local f = F
 		F = nil
 		if not f then return end
 		endedAt = os.clock()
 		local d = f.difficulty
-		if result == "Win" then
+		-- over before one zone or attack: not a fight we lost, so it neither counts nor lowers the difficulty
+		local early
+		if result ~= "Win" and f.zonesSeen == 0 and f.attacksSeen == 0 then
+			local r = env.root()
+			early = ("result %s · died %s · %.1fs after it opened · intro %.1fs left · %s"):format(tostring(result), tostring(died),
+				os.clock() - f.gotAt, f.startsAt - now(),
+				r and ("%d studs from the boss"):format(math.floor(vector.magnitude(r.Position - f.centre))) or "no living character")
+			log("fight ended early: " .. early)
+		end
+		if early then -- nothing to count
+		elseif result == "Win" then
 			results.won += 1
 			if d then
 				timeouts[d] = 0
@@ -397,12 +408,14 @@ local function BossFeature(env)
 			if d then timeouts[d] = (timeouts[d] or 0) + 1 end
 		end
 		lastResult = { win = result == "Win", difficulty = d }
-		local key = result == "Win" and "bossWins" or "bossLosses"
-		Config[key] = (tonumber(Config[key]) or 0) + 1
-		env.save()
+		if not early then
+			local key = result == "Win" and "bossWins" or "bossLosses"
+			Config[key] = (tonumber(Config[key]) or 0) + 1
+			env.save()
+		end
 		local items = {}
 		for _, it in type(rewards) == "table" and rewards or {} do if type(it) == "table" then table.insert(items, it) end end
-		report(f, result == "Win", items)
+		report(f, result == "Win", items, early)
 		local got = {}
 		for _, it in type(rewards) == "table" and rewards or {} do
 			if type(it) == "table" then table.insert(got, ("%sx%s %s"):format(it.Type == "Pet" and "PET " or "", tostring(it.Amount or 1), tostring(it.Name or it.Currency))) end
